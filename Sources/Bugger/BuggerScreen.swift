@@ -44,6 +44,9 @@ public struct BuggerScreen: View {
     }
 }
 
+// The preview fixtures only exist in Debug builds.
+#if DEBUG
 #Preview {
     BuggerScreen(bugger: .preview)
 }
+#endif

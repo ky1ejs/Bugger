@@ -382,9 +382,12 @@ struct AddScreenshotTile: View {
     }
 }
 
+// The preview fixtures only exist in Debug builds.
+#if DEBUG
 #Preview {
     BuggerScreenshotCarousel(
         viewModel: BuggerScreenshotCarouselViewModel(source: .previewMock)
     )
     .padding()
 }
+#endif

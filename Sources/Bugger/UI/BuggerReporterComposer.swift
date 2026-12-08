@@ -504,6 +504,8 @@ final class BuggerCategorySelectionViewModel: BuggerReportProviding {
     }
 }
 
+// The preview fixtures only exist in Debug builds.
+#if DEBUG
 #Preview("Composer") {
     let composer = BuggerReporterComposerViewModel()
     composer.text = """
@@ -524,3 +526,4 @@ final class BuggerCategorySelectionViewModel: BuggerReportProviding {
         }
     }
 }
+#endif
