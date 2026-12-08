@@ -28,3 +28,7 @@ jobs:
       - name: xcodebuild (Demo app)
         working-directory: Demo
         run: xcodebuild -scheme demo -destination "generic/platform=iOS Simulator" | xcbeautify
+      # Builds Bugger as an app that depends on it does when it archives.
+      - name: xcodebuild (Demo app, Release)
+        working-directory: Demo
+        run: xcodebuild -scheme demo -configuration Release -destination "generic/platform=iOS" CODE_SIGNING_ALLOWED=NO | xcbeautify

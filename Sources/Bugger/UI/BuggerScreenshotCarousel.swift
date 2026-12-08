@@ -382,7 +382,7 @@ struct AddScreenshotTile: View {
     }
 }
 
-// The preview fixtures only exist in Debug builds.
+// UIMocks' preview fixtures only exist in Debug builds.
 #if DEBUG
 #Preview {
     BuggerScreenshotCarousel(
