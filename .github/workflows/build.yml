@@ -6,6 +6,11 @@ on:
   push:
     branches: [ main ]
 
+# Without pipefail, a failed xcodebuild piped into xcbeautify would pass the step.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   build-bugger:
     runs-on: macos-latest
@@ -13,6 +18,9 @@ jobs:
       - uses: actions/checkout@v6
       - name: xcodebuild (Bugger)
         run: xcodebuild -scheme Bugger -destination "generic/platform=iOS Simulator" | xcbeautify
+      # Apps archive Bugger in Release, where DEBUG-only code such as preview fixtures doesn't exist.
+      - name: xcodebuild (Bugger, Release)
+        run: xcodebuild -scheme Bugger -configuration Release -destination "generic/platform=iOS" | xcbeautify
   build-demo-app:
     runs-on: macos-latest
     steps:
