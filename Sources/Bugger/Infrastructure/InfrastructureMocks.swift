@@ -1,6 +1,8 @@
-#if DEBUG && canImport(SwiftUI)
+// Fixtures for previews and tests. They're public and in every build configuration, so an app's
+// own previews that use them still compile when the app is archived in Release.
 
 extension Bugger {
+    /// A `Bugger` that submits nothing, for previews and tests.
     public static var preview: Self {
         return Self(
             bugReporterProvider: DefaultBugReporterProvider(),
@@ -14,6 +16,7 @@ extension Bugger {
 }
 
 extension BugReporter {
+    /// A sample reporter, for previews and tests.
     public static func preview(
         id: String = "preview-reporter",
         displayName: String = "Preview Reporter",
@@ -27,6 +30,7 @@ extension BugReporter {
     }
 }
 
+/// Returns a fixed transcription after a delay, for previews and demos. It records nothing.
 public actor DemoSpeechTranscriptionEngine: BuggerSpeechTranscriptionEngine {
     private let transcription: String
     private let processingDelayNanoseconds: UInt64
@@ -51,5 +55,3 @@ public actor DemoSpeechTranscriptionEngine: BuggerSpeechTranscriptionEngine {
 
     public func cancelRecording() async {}
 }
-
-#endif

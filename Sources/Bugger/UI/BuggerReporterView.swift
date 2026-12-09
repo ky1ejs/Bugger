@@ -248,9 +248,12 @@ protocol BuggerReportProviding {
     func apply(to bugger: BuggerReportDraft) async throws -> BuggerReportDraft
 }
 
+// UIMocks' preview fixtures only exist in Debug builds.
+#if DEBUG
 #Preview {
     BuggerReporterView(
         bugger: .preview,
         screenshotSource: .previewMock
     )
 }
+#endif
