@@ -36,7 +36,7 @@ final class BuggerScreenshotAnnotationTests: XCTestCase {
         XCTAssertFalse(item.isAnnotatable)
     }
 
-    func testReplacingAnnotatedImagePreservesCountAndAttachmentID() {
+    func testReplacingAnnotatedImagePreservesCountAndAttachmentID() async {
         let originalAttachmentID = UUID()
         let originalAttachment = BugReportAttachment(
             id: originalAttachmentID,
@@ -49,26 +49,30 @@ final class BuggerScreenshotAnnotationTests: XCTestCase {
         viewModel.add([originalAttachment])
         let itemID = tryUnwrap(viewModel.items.first?.id)
 
-        let replaced = viewModel.replaceAnnotatedImage(for: itemID, with: makeImage(color: .systemRed))
+        let replaced = await viewModel.replaceAnnotatedImage(for: itemID, with: makeImage(color: .systemRed))
         XCTAssertTrue(replaced)
         XCTAssertEqual(viewModel.items.count, 1)
         XCTAssertEqual(viewModel.items[0].attachment.id, originalAttachmentID)
     }
 
-    func testReplacingAnnotatedImageSetsMimeTypeToPNG() {
+    func testReplacingAnnotatedImageNamesTheFileForItsFormat() async throws {
         let originalAttachment = BugReportAttachment(
             data: makeImageData(color: .systemBlue),
-            mimeType: "image/jpeg",
-            filename: "screen.jpg"
+            mimeType: "image/png",
+            filename: "screen.png"
         )
 
         let viewModel = BuggerScreenshotCarouselViewModel(source: .previewMock)
         viewModel.add([originalAttachment])
         let itemID = tryUnwrap(viewModel.items.first?.id)
 
-        let replaced = viewModel.replaceAnnotatedImage(for: itemID, with: makeImage(color: .systemRed))
+        let replaced = await viewModel.replaceAnnotatedImage(for: itemID, with: makeImage(color: .systemRed))
         XCTAssertTrue(replaced)
-        XCTAssertEqual(viewModel.items[0].attachment.mimeType, "image/png")
+        let attachment = viewModel.items[0].attachment
+        let format = try XCTUnwrap(BuggerImageEncoding.recognizedFormat(of: attachment.data))
+        let fileExtension = format == .png ? "png" : "jpg"
+        XCTAssertEqual(attachment.mimeType, format == .png ? "image/png" : "image/jpeg")
+        XCTAssertEqual(attachment.filename, "screen-annotated.\(fileExtension)")
     }
 
     private func makeImageData(color: UIColor) -> Data {

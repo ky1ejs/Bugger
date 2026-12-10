@@ -134,12 +134,14 @@ struct BuggerScreenshotAnnotationSheet: View {
         let size = baseImage.size
         guard size.width > 0, size.height > 0 else { return nil }
 
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = baseImage.scale
+        // Opaque and sRGB, as the result is encoded as PNG or JPEG: it then needs no other redraw.
+        let format = BuggerImageEncoding.rendererFormat(scale: baseImage.scale)
         let renderer = UIGraphicsImageRenderer(size: size, format: format)
         let lineWidth = max(2, min(12, min(size.width, size.height) * 0.006))
 
         return renderer.image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
             baseImage.draw(in: CGRect(origin: .zero, size: size))
 
             let cgContext = context.cgContext

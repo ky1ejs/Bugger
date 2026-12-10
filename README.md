@@ -19,7 +19,7 @@ Bugger lets people report bugs and send feedback from inside your iOS app. They 
 Add Bugger with Swift Package Manager. In Xcode, choose File > Add Package Dependencies and enter `https://github.com/ky1ejs/Bugger`. Or add it in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/ky1ejs/Bugger", exact: "2.0.0-beta.2")
+.package(url: "https://github.com/ky1ejs/Bugger", exact: "2.0.0-beta.3")
 ```
 
 Versions 0.x and 1.0.0 are an older, unrelated API.
@@ -99,7 +99,7 @@ Notes:
 
 ## Screenshots
 
-`BuggerScreenCapture` captures the app's screen as a PNG attachment. Capture before presenting `BuggerScreen`, so the image shows the app and not Bugger, then pass it in:
+`BuggerScreenCapture` captures the app's screen as an image attachment. Capture before presenting `BuggerScreen`, so the image shows the app and not Bugger, then pass it in:
 
 ```swift
 let screenshot = BuggerScreenCapture.capture()
@@ -107,7 +107,7 @@ let screenshot = BuggerScreenCapture.capture()
 BuggerScreen(bugger: bugger, screenshots: [screenshot].compactMap { $0 })
 ```
 
-The reporter sees the screenshot in the report and can annotate or remove it. With `allowsPhotoLibrary: true` (the default), an "Add" tile also lets them attach screenshots from the photo library. With `false`, only the screenshots you pass in are shown.
+The reporter sees the screenshot in the report and can annotate or remove it. With `allowsPhotoLibrary: true` (the default), an "Add" tile also lets them attach screenshots from the photo library, which Bugger shrinks and encodes the same way as a capture. With `false`, only the screenshots you pass in are shown.
 
 `BuggerScreen` reads its arguments once, when it first appears. A parent view re-rendering doesn't reset what the reporter typed, attached or removed.
 
@@ -123,7 +123,12 @@ Black out sensitive views, such as account numbers or messages, with `.buggerRed
 
 In an app with more than one scene, pass the scene to capture, for example `BuggerScreenCapture.capture(scene: view.window?.windowScene)`. Otherwise Bugger picks the foreground scene that holds the key window.
 
-The image is a lossless PNG at the screen's full resolution, so text stays legible. A full-screen capture can be a few megabytes.
+So reports upload quickly from a phone, screenshots are kept small:
+
+- At most 2 pixels per point. A capture on a 3x iPhone is made at 2x, which keeps text sharp at under half the pixels.
+- Bugger encodes each screenshot as both PNG and JPEG (quality 0.85). It sends the PNG unless the JPEG is at least a quarter smaller, with the matching type and file extension (`screenshot.png` or `screenshot.jpg`). Screens full of photos or artwork go as JPEG, where PNG would run to several megabytes; plain UI can stay a sharp, lossless PNG.
+
+Annotated screenshots are handled the same way. Screenshots from the photo library are encoded the same way too, but shrunk to 2x only when they are the size of a screenshot of the device's own screen: an iPad or 2x screenshot synced from another device keeps its size. Your server should accept both `image/png` and `image/jpeg`.
 
 ## Speech Input
 
@@ -207,8 +212,8 @@ Content-Type: application/json
 
 <report JSON, below>
 --Bugger-<uuid>
-Content-Disposition: form-data; name="attachment"; filename="screenshot.png"
-Content-Type: image/png
+Content-Disposition: form-data; name="attachment"; filename="screenshot.jpg"
+Content-Type: image/jpeg
 
 <file bytes>
 --Bugger-<uuid>--
@@ -233,7 +238,7 @@ There is one `attachment` part per file, possibly none. The report JSON:
     "appBuild": "412"
   },
   "attachments": [
-    { "id": "AE6CAF7A-640B-47E7-894B-060D23DC4FFC", "filename": "screenshot.png", "mimeType": "image/png" }
+    { "id": "AE6CAF7A-640B-47E7-894B-060D23DC4FFC", "filename": "screenshot.jpg", "mimeType": "image/jpeg" }
   ]
 }
 ```
