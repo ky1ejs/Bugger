@@ -480,6 +480,65 @@ async function approveReleasePR({ github, context, core }, { pullNumber, sha, ap
   core.notice(`Approved release PR #${pullNumber} at ${sha.slice(0, 7)}.`);
 }
 
+async function isAdmin(github, context, login) {
+  if (!login) return false;
+  try {
+    const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username: login });
+    return data.permission === "admin";
+  } catch (error) {
+    if (error.status === 404) return false;
+    throw error;
+  }
+}
+
+// Who pushed the commit a branch is at, from the repository's activity log. Commit authors can be anyone,
+// so the push is what shows who made the change. GitHub can take a moment to log a push.
+async function pusherOf({ github, context }, { branch, sha, attempts, delayMs }) {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const { data } = await github.request("GET /repos/{owner}/{repo}/activity", {
+      ...context.repo,
+      ref: `refs/heads/${branch}`,
+      per_page: 100,
+    });
+    // Newest first, so this is the latest push that left the branch at sha.
+    const push = data.find((activity) => activity.after === sha);
+    if (push) return push.actor?.login ?? null;
+    if (attempt < attempts) await new Promise((resolve) => setTimeout(resolve, delayMs));
+  }
+  return null;
+}
+
+// Approves a PR that a repository admin opened, when an admin also made the push that produced its newest commit.
+// Anyone else's change still needs a person's review.
+async function approveAdminPR({ github, context, core }, { appLogin, attempts = 5, delayMs = 3000 }) {
+  const pull = context.payload.pull_request;
+  if (pull.head.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
+    core.info("This PR comes from a fork, so it needs a review.");
+    return;
+  }
+  if (!(await isAdmin(github, context, pull.user.login))) {
+    core.info(`${pull.user.login} isn't an admin, so this PR needs a review.`);
+    return;
+  }
+  const sha = pull.head.sha;
+  const pusher = await pusherOf({ github, context }, { branch: pull.head.ref, sha, attempts, delayMs });
+  if (!pusher) {
+    core.warning(`Couldn't find who pushed ${sha.slice(0, 7)}, so this PR needs a review.`);
+    return;
+  }
+  if (!(await isAdmin(github, context, pusher))) {
+    core.info(`${pusher} pushed ${sha.slice(0, 7)} and isn't an admin, so this PR needs a review.`);
+    return;
+  }
+  const reviews = await github.paginate(github.rest.pulls.listReviews, { ...context.repo, pull_number: pull.number });
+  if (reviews.some((review) => review.state === "APPROVED" && review.commit_id === sha && review.user.login === appLogin)) {
+    core.info("Already approved at this commit.");
+    return;
+  }
+  await github.rest.pulls.createReview({ ...context.repo, pull_number: pull.number, commit_id: sha, event: "APPROVE" });
+  core.notice(`Approved #${pull.number} at ${sha.slice(0, 7)}.`);
+}
+
 module.exports = {
   RELEASE_BRANCH,
   parseVersion,
@@ -497,4 +556,5 @@ module.exports = {
   prepareReleasePR,
   upsertReleasePR,
   approveReleasePR,
+  approveAdminPR,
 };

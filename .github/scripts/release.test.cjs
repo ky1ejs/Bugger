@@ -352,3 +352,56 @@ test("the app approves only the commit the run pushed, once", async () => {
   pull.head.ref = "feature";
   await assert.rejects(approve("def"), /isn't the release PR/);
 });
+
+test("admins' PRs are approved only when an admin pushed the newest commit", async () => {
+  const permissions = { kyle: "admin", sam: "write" };
+  const activity = [];
+  const reviews = [];
+  const created = [];
+  const github = {
+    paginate: async () => reviews,
+    request: async () => ({ data: activity }),
+    rest: {
+      repos: {
+        getCollaboratorPermissionLevel: async ({ username }) => {
+          if (!permissions[username]) throw Object.assign(new Error("Not Found"), { status: 404 });
+          return { data: { permission: permissions[username] } };
+        },
+      },
+      pulls: { createReview: async (args) => created.push([args.pull_number, args.commit_id]) },
+    },
+  };
+  const pull = { number: 7, user: { login: "kyle" }, head: { ref: "feature", sha: "abc", repo: { full_name: "ky1ejs/Bugger" } } };
+  const approve = () =>
+    release.approveAdminPR({ github, context: { ...context, payload: { pull_request: pull } }, core: { ...core, warning() {} } }, { appLogin: "kbot[bot]", attempts: 2, delayMs: 1 });
+
+  // No push recorded yet for this commit.
+  await approve();
+  assert.equal(created.length, 0);
+
+  // A collaborator pushed the newest commit, even if an admin marks the PR ready afterwards.
+  activity.push({ after: "abc", actor: { login: "sam" } });
+  await approve();
+  assert.equal(created.length, 0);
+
+  // An admin's later push of the same commit counts, since the log is newest first.
+  activity.unshift({ after: "abc", actor: { login: "kyle" } });
+  await approve();
+  assert.deepEqual(created, [[7, "abc"]]);
+
+  reviews.push({ state: "APPROVED", commit_id: "abc", user: { login: "kbot[bot]" } });
+  await approve();
+  assert.equal(created.length, 1);
+
+  // Someone who isn't a collaborator, or a fork, or a non-admin author, gets no approval.
+  activity.unshift({ after: "def", actor: { login: "stranger" } });
+  pull.head.sha = "def";
+  await approve();
+  pull.head.repo.full_name = "sam/Bugger";
+  activity.unshift({ after: "def", actor: { login: "kyle" } });
+  await approve();
+  pull.head.repo.full_name = "ky1ejs/Bugger";
+  pull.user.login = "sam";
+  await approve();
+  assert.equal(created.length, 1);
+});

@@ -5,7 +5,7 @@ name: Auto-approve
 #
 # The approval comes from a GitHub App whose ID and key are secrets of the kbot environment, which only
 # main can use. So no workflow on another branch can mint the app's token and approve its own PR.
-# pull_request_target runs this file as it is on main, never a PR's copy, and checks out no PR code.
+# pull_request_target runs this file as it is on main, never a PR's copy, and it checks out only main.
 # Without the secrets, this approves nothing.
 on:
   pull_request_target:
@@ -15,8 +15,12 @@ permissions: {}
 
 jobs:
   approve:
+    # The kbot environment only lets main's workflows run, so a PR into another branch would fail here.
+    if: github.event.pull_request.base.ref == github.event.repository.default_branch
     runs-on: ubuntu-latest
     environment: kbot
+    permissions:
+      contents: read
     env:
       KBOT_APP_ID: ${{ secrets.KBOT_APP_ID }}
     steps:
@@ -29,7 +33,13 @@ jobs:
           private-key: ${{ secrets.KBOT_APP_PRIVATE_KEY }}
           # Without owner or repositories, the token covers this repository only.
           permission-pull-requests: write
-      - name: Approve if an admin opened the PR and made this change
+      - uses: actions/checkout@v6
+        if: steps.app-token.outputs.token
+        with:
+          # main's copy of the script, never the PR's.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Approve if an admin opened the PR and pushed its newest commit
         if: steps.app-token.outputs.token
         uses: actions/github-script@v8
         env:
@@ -37,26 +47,5 @@ jobs:
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           script: |
-            const pull = context.payload.pull_request;
-            // The author opened the PR, and the sender made this event: on synchronize, whoever pushed.
-            // Both must be admins, so a collaborator's push to an admin's PR still needs a review.
-            for (const login of new Set([pull.user.login, context.payload.sender.login])) {
-              const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username: login });
-              if (data.permission !== "admin") {
-                core.info(`${login} has ${data.permission} permission, so this PR needs a review.`);
-                return;
-              }
-            }
-            const appLogin = `${process.env.APP_SLUG}[bot]`;
-            const reviews = await github.paginate(github.rest.pulls.listReviews, { ...context.repo, pull_number: pull.number });
-            if (reviews.some((r) => r.state === "APPROVED" && r.commit_id === pull.head.sha && r.user.login === appLogin)) {
-              core.info("Already approved at this commit.");
-              return;
-            }
-            await github.rest.pulls.createReview({
-              ...context.repo,
-              pull_number: pull.number,
-              commit_id: pull.head.sha,
-              event: "APPROVE",
-            });
-            core.notice(`Approved #${pull.number} at ${pull.head.sha.slice(0, 7)}.`);
+            const { approveAdminPR } = require("./.github/scripts/release.cjs");
+            await approveAdminPR({ github, context, core }, { appLogin: `${process.env.APP_SLUG}[bot]` });
