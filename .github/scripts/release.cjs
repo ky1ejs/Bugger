@@ -185,6 +185,28 @@ function tagFor(version) {
   return `v${formatVersion(version)}`;
 }
 
+// A release PR merged before the workflow updated it for the newest merge could carry too small a version,
+// such as a patch for a release that holds a breaking change. Refuse it, so the release-pr job proposes the right one.
+// A pin changed by any other PR is taken as written.
+async function refuseStaleReleasePR({ github, context, exec }, sha, version) {
+  const { data } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
+    owner: context.repo.owner,
+    repo: context.repo.repo,
+    commit_sha: sha,
+  });
+  const releasePR = data.find((pull) => pull.merged_at && pull.head.ref === RELEASE_BRANCH);
+  if (!releasePR) return;
+
+  const kind = kindForLabels(releasePR.labels.map((label) => label.name));
+  const { version: expected } = await plannedVersion({ github, context, exec }, { head: `${sha}^1`, kind });
+  if (expected && formatVersion(expected) !== formatVersion(version)) {
+    throw new Error(
+      `Release PR #${releasePR.number} pins ${formatVersion(version)}, but what was merged before it makes ${formatVersion(expected)}. ` +
+        "It merged before the workflow updated it. Nothing was tagged, and the release-pr job opens a new release PR with the right version.",
+    );
+  }
+}
+
 // On a push to main: tags and publishes the version in the README's pin if it isn't tagged yet.
 async function publish({ github, context, core, exec }) {
   const pinned = readmePin(fs.readFileSync(README_PATH, "utf8"));
@@ -209,6 +231,8 @@ async function publish({ github, context, core, exec }) {
   const sha =
     (await gitOutput(exec, ["log", "-1", "--first-parent", "--format=%H", "-G", pinPattern, "HEAD", "--", README_PATH])) ||
     context.sha;
+
+  await refuseStaleReleasePR({ github, context, exec }, sha, version);
 
   const prerelease = version.prerelease.length > 0;
   // A pre-release's notes cover what changed since the tag before it.
@@ -239,10 +263,10 @@ async function openReleasePR({ github, context }) {
   return data[0] ?? null;
 }
 
-// The PRs merged into main since `fromTag`, read from main's first-parent history.
+// The PRs merged into main after `fromTag` up to `head`, read from main's first-parent history.
 // A commit pushed to main without a PR counts as a patch.
-async function changesSince({ github, context, exec }, fromTag) {
-  const range = fromTag ? `${fromTag}..HEAD` : "HEAD";
+async function changesSince({ github, context, exec }, fromTag, head = "HEAD") {
+  const range = `${fromTag}..${head}`;
   const output = await gitOutput(exec, ["rev-list", "--first-parent", range]);
   const shas = output ? output.split("\n") : [];
 
@@ -342,23 +366,33 @@ async function ensureLabels({ github, context }) {
   }
 }
 
+// The version the release PR proposes for main at `head`: the latest tag, the changes since, and the next version,
+// or no version when there is nothing to release.
+async function plannedVersion({ github, context, exec }, { head, kind }) {
+  const latest = latestTaggedVersion(await gitTags(exec));
+  if (!latest) throw new Error("No v<semver> tag exists to release after.");
+  const latestTag = tagFor(latest);
+
+  const { pulls, directCommits } = await changesSince({ github, context, exec }, latestTag, head);
+  const promoting = kind === "stable" && latest.prerelease.length > 0;
+  if (!pulls.length && !directCommits.length && !promoting) return { latestTag, pulls, directCommits, version: null };
+
+  const bump = largestBump([...pulls.map((p) => p.bump), ...directCommits.map(() => "patch")]);
+  return { latestTag, pulls, directCommits, version: nextVersion(latest, bump, kind) };
+}
+
 // Works out the next release. Writes the README for the release branch and returns the PR's details,
 // or closes the release PR and returns null when there is nothing to release.
 async function prepareReleasePR({ github, context, core, exec }, dispatchedKind = "auto") {
   await ensureLabels({ github, context });
   const pull = await openReleasePR({ github, context });
 
-  const tags = await gitTags(exec);
-  const latest = latestTaggedVersion(tags);
-  if (!latest) throw new Error("No v<semver> tag exists to release after.");
-  const latestTag = tagFor(latest);
-
   let kind = kindForLabels(pull ? pull.labels.map((label) => label.name) : []);
   if (dispatchedKind !== "auto") kind = dispatchedKind;
 
-  const { pulls, directCommits } = await changesSince({ github, context, exec }, latestTag);
-  const promoting = kind === "stable" && latest.prerelease.length > 0;
-  if (!pulls.length && !directCommits.length && !promoting) {
+  const plan = await plannedVersion({ github, context, exec }, { head: "HEAD", kind });
+  const { latestTag, pulls, directCommits, version } = plan;
+  if (!version) {
     core.info(`Nothing to release since ${latestTag}.`);
     if (pull) {
       await github.rest.issues.createComment({
@@ -372,9 +406,12 @@ async function prepareReleasePR({ github, context, core, exec }, dispatchedKind 
     return null;
   }
 
-  const bump = largestBump([...pulls.map((p) => p.bump), ...directCommits.map(() => "patch")]);
-  const version = nextVersion(latest, bump, kind);
-  fs.writeFileSync(README_PATH, withReadmePin(fs.readFileSync(README_PATH, "utf8"), formatVersion(version)));
+  const readme = fs.readFileSync(README_PATH, "utf8");
+  if (readmePin(readme) === formatVersion(version)) {
+    // Happens when publishing this version failed. A release PR would have nothing to change.
+    throw new Error(`main already pins ${formatVersion(version)}, but it isn't tagged. Re-run the failed publish job to release it.`);
+  }
+  fs.writeFileSync(README_PATH, withReadmePin(readme, formatVersion(version)));
 
   return {
     pullNumber: pull ? pull.number : null,

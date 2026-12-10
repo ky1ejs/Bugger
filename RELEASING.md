@@ -42,4 +42,5 @@ To promote a pre-release to stable with nothing new merged, run the Release work
 ## Requirements
 
 - The repository setting "Allow GitHub Actions to create and approve pull requests" must be on, or the workflow can't open the release PR.
+- If a release PR merges before the workflow has updated it for the newest merge, and its version is now wrong, the workflow tags nothing and opens a new release PR with the right version.
 - The release PR is pushed by GitHub Actions, so the Build and Test workflows don't run on it. It changes only the README.

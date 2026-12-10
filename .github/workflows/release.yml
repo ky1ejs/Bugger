@@ -44,10 +44,11 @@ jobs:
 
   release-pr:
     needs: publish
-    # Runs after publish on a push, so a release just tagged isn't proposed again.
+    # Runs after publish on a push, so a release just tagged isn't proposed again. When publish refuses a
+    # release PR that merged out of date, this proposes the right version. A cancelled publish means a newer run is queued.
     # On a label change, only for the release PR, which is never from a fork.
     if: >-
-      !cancelled() && needs.publish.result != 'failure' &&
+      !cancelled() && needs.publish.result != 'cancelled' &&
       (github.event_name != 'pull_request' ||
         (github.event.pull_request.head.ref == 'release/next' &&
          github.event.pull_request.head.repo.full_name == github.repository &&
