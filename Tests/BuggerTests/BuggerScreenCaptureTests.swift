@@ -13,10 +13,9 @@ final class BuggerScreenCaptureTests: XCTestCase {
             BuggerScreenCapture.capture(windows: [window], bounds: bounds, scale: 2)
         )
 
-        // A flat screen is smaller as PNG.
-        XCTAssertEqual(attachment.mimeType, "image/png")
-        XCTAssertEqual(attachment.filename, "screenshot.png")
-        XCTAssertEqual(BuggerImageEncoding.recognizedFormat(of: attachment.data), .png)
+        let format = try XCTUnwrap(BuggerImageEncoding.recognizedFormat(of: attachment.data))
+        XCTAssertEqual(attachment.mimeType, format == .png ? "image/png" : "image/jpeg")
+        XCTAssertEqual(attachment.filename, format == .png ? "screenshot.png" : "screenshot.jpg")
         let image = try XCTUnwrap(UIImage(data: attachment.data)?.cgImage)
         XCTAssertEqual(image.width, 200)
         XCTAssertEqual(image.height, 400)

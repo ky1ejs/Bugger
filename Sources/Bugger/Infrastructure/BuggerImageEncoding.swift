@@ -4,8 +4,8 @@ import UIKit
 ///
 /// - Screenshots are capped at 2 pixels per point. A 3x screenshot has more than twice the pixels of a
 ///   2x one, and 2x keeps UI text sharp.
-/// - Each screenshot is encoded as both PNG and JPEG, and the smaller is sent. Plain UI usually stays a
-///   lossless PNG; screens full of photos or artwork, where PNG runs to several megabytes, go as JPEG.
+/// - Each screenshot is encoded as both PNG and JPEG, and the smaller is sent. Sharp-edged content
+///   can come out smaller as PNG; photos and artwork, where PNG runs to several megabytes, as JPEG.
 enum BuggerImageEncoding {
     static let maxScale: CGFloat = 2
     static let jpegCompressionQuality: CGFloat = 0.85

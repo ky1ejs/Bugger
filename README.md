@@ -126,7 +126,7 @@ In an app with more than one scene, pass the scene to capture, for example `Bugg
 So reports upload quickly from a phone, screenshots are kept small:
 
 - At most 2 pixels per point. A capture on a 3x iPhone is made at 2x, which keeps text sharp at under half the pixels.
-- Bugger encodes each screenshot as both PNG and JPEG (quality 0.85) and sends the smaller, with the matching type and file extension (`screenshot.png` or `screenshot.jpg`). Plain UI usually stays a lossless PNG; screens full of photos or artwork usually go as JPEG.
+- Bugger encodes each screenshot as both PNG and JPEG (quality 0.85) and sends the smaller, with the matching type and file extension (`screenshot.png` or `screenshot.jpg`). Screens full of photos or artwork go as JPEG, where PNG would run to several megabytes; sharp-edged content can come out smaller as PNG.
 
 Annotated screenshots and screenshots from the photo library are handled the same way. Your server should accept both `image/png` and `image/jpeg`.
 

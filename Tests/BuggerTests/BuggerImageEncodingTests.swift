@@ -5,8 +5,8 @@ import UniformTypeIdentifiers
 @testable import Bugger
 
 final class BuggerImageEncodingTests: XCTestCase {
-    func testFlatImageIsSentAsPNG() throws {
-        let image = makeImage(size: CGSize(width: 200, height: 400), scale: 1, color: .red)
+    func testSharpEdgedImageIsSentAsPNG() throws {
+        let image = makeStripedImage(width: 400, height: 400)
 
         let encoded = try XCTUnwrap(BuggerImageEncoding.smallestEncoding(of: image))
 
@@ -76,8 +76,8 @@ final class BuggerImageEncodingTests: XCTestCase {
         let decoded = try XCTUnwrap(UIImage(data: attachment.data)?.cgImage)
         XCTAssertEqual(decoded.width, 200)
         XCTAssertEqual(decoded.height, 400)
-        XCTAssertEqual(attachment.filename, "attachment.png")
-        XCTAssertEqual(attachment.mimeType, "image/png")
+        let format = try XCTUnwrap(BuggerImageEncoding.recognizedFormat(of: attachment.data))
+        XCTAssertEqual(attachment.filename, format == .png ? "attachment.png" : "attachment.jpg")
     }
 
     func testPickIsNeverMadeBigger() throws {
@@ -110,6 +110,22 @@ final class BuggerImageEncodingTests: XCTestCase {
         return UIGraphicsImageRenderer(size: size, format: format).image { context in
             color.setFill()
             context.fill(CGRect(origin: .zero, size: size))
+        }
+    }
+
+    /// One-pixel black and white stripes: tiny as PNG, costly as JPEG.
+    private func makeStripedImage(width: Int, height: Int) -> UIImage {
+        let size = CGSize(width: width, height: height)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            UIColor.black.setFill()
+            for x in stride(from: 0, to: width, by: 2) {
+                context.fill(CGRect(x: x, y: 0, width: 1, height: height))
+            }
         }
     }
 
