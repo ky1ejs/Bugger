@@ -60,14 +60,14 @@ jobs:
       group: release-pr
       cancel-in-progress: false
     # Holds the app's secrets, and only main can use it. A manual run must be started on main.
-    environment: ci-app
+    environment: kbot
     permissions:
       actions: write
       contents: write
       issues: write
       pull-requests: write
     env:
-      CI_APP_ID: ${{ secrets.CI_APP_ID }}
+      KBOT_APP_ID: ${{ secrets.KBOT_APP_ID }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -113,11 +113,13 @@ jobs:
       # Approved by the same app as admins' PRs (see auto-approve.yml), so the release PR can auto-merge too.
       - name: Generate app token
         id: app-token
-        if: steps.pr.outputs.number && env.CI_APP_ID != ''
+        if: steps.pr.outputs.number && env.KBOT_APP_ID != ''
         uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ secrets.CI_APP_ID }}
-          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+          app-id: ${{ secrets.KBOT_APP_ID }}
+          private-key: ${{ secrets.KBOT_APP_PRIVATE_KEY }}
+          # Without owner or repositories, the token covers this repository only.
+          permission-pull-requests: write
       - name: Approve the release PR
         if: steps.app-token.outputs.token
         uses: actions/github-script@v8

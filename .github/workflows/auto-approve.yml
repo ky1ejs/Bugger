@@ -3,7 +3,7 @@ name: Auto-approve
 # main needs one approval. This approves PRs from repository admins, so they can auto-merge once the
 # required checks pass. Everyone else's PRs still need an admin's review. See RELEASING.md.
 #
-# The approval comes from a GitHub App whose ID and key are secrets of the ci-app environment, which only
+# The approval comes from a GitHub App whose ID and key are secrets of the kbot environment, which only
 # main can use. So no workflow on another branch can mint the app's token and approve its own PR.
 # pull_request_target runs this file as it is on main, never a PR's copy, and checks out no PR code.
 # Without the secrets, this approves nothing.
@@ -16,17 +16,19 @@ permissions: {}
 jobs:
   approve:
     runs-on: ubuntu-latest
-    environment: ci-app
+    environment: kbot
     env:
-      CI_APP_ID: ${{ secrets.CI_APP_ID }}
+      KBOT_APP_ID: ${{ secrets.KBOT_APP_ID }}
     steps:
       - name: Generate app token
         id: app-token
-        if: env.CI_APP_ID != ''
+        if: env.KBOT_APP_ID != ''
         uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ secrets.CI_APP_ID }}
-          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+          app-id: ${{ secrets.KBOT_APP_ID }}
+          private-key: ${{ secrets.KBOT_APP_PRIVATE_KEY }}
+          # Without owner or repositories, the token covers this repository only.
+          permission-pull-requests: write
       - name: Approve if an admin opened the PR and made this change
         if: steps.app-token.outputs.token
         uses: actions/github-script@v8

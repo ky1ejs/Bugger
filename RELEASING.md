@@ -41,7 +41,7 @@ To promote a pre-release to stable with nothing new merged, run the Release work
 
 ## Approvals and checks
 
-`main` needs one approving review. A GitHub App approves the PRs that don't need a person's review:
+`main` needs one approving review. The kbot app approves the PRs that don't need a person's review:
 
 - `auto-approve.yml` approves a PR when a repository admin opened it and made the latest change. A push by anyone else needs an admin's review.
 - The Release workflow approves each commit it pushes to the release PR. GitHub Actions opens that PR, and can't approve a PR it opened.
@@ -50,11 +50,15 @@ Auto-merge waits only for the checks the `main` ruleset requires. Without requir
 
 The release PR is pushed with GitHub Actions' token, which starts no workflows. So the Release workflow runs Build and Test on the release branch itself, and the release PR gets the same checks as any other.
 
-### Setting up the app
+### The kbot app
 
-Use a GitHub App made for Bugger alone, not one that other repositories use, so its key can approve nothing outside this repository. It needs read and write access to pull requests and nothing else, and is installed on this repository only. Its ID and private key are the `CI_APP_ID` and `CI_APP_PRIVATE_KEY` secrets of the `ci-app` environment. That environment must be limited to the `main` branch, so no workflow on another branch can use the app to approve its own PR. Without the secrets, nothing is approved, and an admin can still merge by bypassing the ruleset.
+The approvals come from kbot, one GitHub App shared by the owner's personal repositories. It has read and write access to pull requests and nothing else, and is installed only on the repositories that use it. Each run asks for a token for this repository alone, so a run here can't approve a PR in another repository.
 
-The Release workflow uses the `ci-app` environment, so a manual run must be started on `main`.
+Its ID and private key are the `KBOT_APP_ID` and `KBOT_APP_PRIVATE_KEY` secrets of this repository's `kbot` environment. That environment must be limited to the `main` branch, so no workflow on another branch can use the app to approve its own PR. Without the secrets, nothing is approved, and an admin can still merge by bypassing the ruleset.
+
+The key is shared, so anyone who reads it from one repository could approve PRs in every repository kbot is installed on. Keep it only in environments limited to `main`, and if it leaks, delete it in the app's settings and set a new one everywhere.
+
+The Release workflow uses the `kbot` environment, so a manual run must be started on `main`.
 
 ## Requirements
 
