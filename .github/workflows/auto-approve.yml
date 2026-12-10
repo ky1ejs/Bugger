@@ -1,0 +1,60 @@
+name: Auto-approve
+
+# main needs one approval. This approves PRs opened by a repository admin, so they can auto-merge once the
+# required checks pass, as in Cut. Everyone else's PRs still need an admin's review.
+#
+# The approval comes from a GitHub App, because approvals by GitHub Actions' own token don't count toward
+# required reviews. It needs the CI_APP_ID and CI_APP_PRIVATE_KEY secrets; without them this does nothing.
+# Release PRs are approved by the Release workflow, since GitHub Actions opens them and they don't start this.
+
+# pull_request_target runs this file as it is on main, never a PR's copy, and checks out no PR code.
+# So a PR can't edit it to approve itself.
+on:
+  pull_request_target:
+    types: [ opened, reopened, synchronize, ready_for_review ]
+
+permissions: {}
+
+jobs:
+  approve:
+    runs-on: ubuntu-latest
+    env:
+      CI_APP_ID: ${{ secrets.CI_APP_ID }}
+    steps:
+      - name: Generate app token
+        id: app-token
+        if: env.CI_APP_ID != ''
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.CI_APP_ID }}
+          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+      - name: Approve if the author is an admin
+        if: steps.app-token.outputs.token
+        uses: actions/github-script@v8
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const pull = context.payload.pull_request;
+            const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+              ...context.repo,
+              username: pull.user.login,
+            });
+            if (data.permission !== "admin") {
+              core.info(`${pull.user.login} has ${data.permission} permission, so this PR needs a review.`);
+              return;
+            }
+            const reviews = await github.paginate(github.rest.pulls.listReviews, { ...context.repo, pull_number: pull.number });
+            const approved = reviews.some(
+              (review) => review.state === "APPROVED" && review.commit_id === pull.head.sha && review.user.type === "Bot",
+            );
+            if (approved) {
+              core.info("Already approved at this commit.");
+              return;
+            }
+            await github.rest.pulls.createReview({
+              ...context.repo,
+              pull_number: pull.number,
+              commit_id: pull.head.sha,
+              event: "APPROVE",
+            });
+            core.notice(`Approved #${pull.number} by admin ${pull.user.login}.`);

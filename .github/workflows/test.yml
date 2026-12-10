@@ -5,6 +5,7 @@ on:
     branches: [ main ]
   push:
     branches: [ main ]
+  # The Release workflow runs this on the release branch, whose pushes start no workflows.
   workflow_dispatch:
 
 jobs:

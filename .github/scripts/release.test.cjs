@@ -301,3 +301,44 @@ test("the release PR step stops when main already pins the untagged next version
   const { github } = stubGitHub({ [releaseMerge]: pullFor(9) });
   await assert.rejects(inRepo(repo, (exec) => release.prepareReleasePR({ github, context, core, exec })), /main already pins 2\.0\.0-beta\.4/);
 });
+
+test("opening the release PR labels it and runs Build and Test on the release branch", async () => {
+  const dispatched = [];
+  const { github, calls } = stubGitHub();
+  github.rest.actions = { createWorkflowDispatch: async (args) => dispatched.push([args.workflow_id, args.ref]) };
+  const plan = { pullNumber: null, version: "2.0.0", kind: "stable", dispatchedKind: "stable", title: "Release 2.0.0", body: "" };
+  const pull = await release.upsertReleasePR({ github, context }, plan);
+  assert.deepEqual(pull, { number: 99, url: "https://example.com/pull/99" });
+  assert.deepEqual(calls, [["createPull", "Release 2.0.0"], ["addLabels", 99, ["ignore-for-release"]], ["addLabels", 99, ["release-stable"]]]);
+  assert.deepEqual(dispatched, [["build.yml", "release/next"], ["test.yml", "release/next"]]);
+});
+
+test("the app approves the release PR once per commit, and nothing else", async () => {
+  const reviews = [];
+  const created = [];
+  const pull = { head: { ref: "release/next", sha: "abc", repo: { full_name: "ky1ejs/Bugger" } } };
+  const github = {
+    paginate: async () => reviews,
+    rest: {
+      pulls: {
+        get: async () => ({ data: pull }),
+        listReviews: async () => ({ data: reviews }),
+        createReview: async (args) => created.push([args.pull_number, args.commit_id, args.event]),
+      },
+    },
+  };
+
+  await release.approveReleasePR({ github, context, core }, 99);
+  assert.deepEqual(created, [[99, "abc", "APPROVE"]]);
+
+  reviews.push({ state: "APPROVED", commit_id: "abc", user: { type: "Bot" } });
+  await release.approveReleasePR({ github, context, core }, 99);
+  assert.equal(created.length, 1);
+
+  pull.head.sha = "def";
+  await release.approveReleasePR({ github, context, core }, 99);
+  assert.deepEqual(created[1], [99, "def", "APPROVE"]);
+
+  pull.head.ref = "feature";
+  await assert.rejects(release.approveReleasePR({ github, context, core }, 99), /isn't the release PR/);
+});

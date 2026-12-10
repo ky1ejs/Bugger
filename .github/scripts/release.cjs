@@ -9,6 +9,8 @@
 const fs = require("node:fs");
 
 const RELEASE_BRANCH = "release/next";
+// Workflows run on the release branch after each update, so the release PR gets the same checks as any other.
+const CI_WORKFLOWS = ["build.yml", "test.yml"];
 const README_PATH = "README.md";
 const DEFAULT_PRERELEASE_ID = "beta";
 
@@ -442,7 +444,29 @@ async function upsertReleasePR({ github, context }, plan) {
     await github.rest.issues.addLabels({ owner, repo, issue_number: pull.number, labels: [IGNORE_LABEL] });
   }
   if (plan.dispatchedKind !== "auto") await setKindLabel({ github, context }, pull, plan.dispatchedKind);
-  return pull.html_url;
+
+  // A push made with GitHub Actions' token starts no workflows, so run Build and Test on the release branch
+  // by hand. Their checks land on the release PR's commit, where the required status checks look for them.
+  for (const workflow of CI_WORKFLOWS) {
+    await github.rest.actions.createWorkflowDispatch({ owner, repo, workflow_id: workflow, ref: RELEASE_BRANCH });
+  }
+  return { number: pull.number, url: pull.html_url };
+}
+
+// Run with a GitHub App's token: GitHub Actions opened the release PR, and its own token can't approve it.
+// main dismisses approvals on push, so this approves each new commit on the release branch.
+async function approveReleasePR({ github, context, core }, pullNumber) {
+  const { data: pull } = await github.rest.pulls.get({ ...context.repo, pull_number: pullNumber });
+  if (pull.head.ref !== RELEASE_BRANCH || pull.head.repo.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
+    throw new Error(`#${pullNumber} isn't the release PR.`);
+  }
+  const reviews = await github.paginate(github.rest.pulls.listReviews, { ...context.repo, pull_number: pullNumber });
+  if (reviews.some((review) => review.state === "APPROVED" && review.commit_id === pull.head.sha && review.user.type === "Bot")) {
+    core.info("The release PR is already approved at this commit.");
+    return;
+  }
+  await github.rest.pulls.createReview({ ...context.repo, pull_number: pullNumber, commit_id: pull.head.sha, event: "APPROVE" });
+  core.notice(`Approved release PR #${pullNumber}.`);
 }
 
 module.exports = {
@@ -461,4 +485,5 @@ module.exports = {
   publish,
   prepareReleasePR,
   upsertReleasePR,
+  approveReleasePR,
 };

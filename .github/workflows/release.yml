@@ -59,9 +59,12 @@ jobs:
       group: release-pr
       cancel-in-progress: false
     permissions:
+      actions: write
       contents: write
       issues: write
       pull-requests: write
+    env:
+      CI_APP_ID: ${{ secrets.CI_APP_ID }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -91,6 +94,7 @@ jobs:
           git commit --all --message "Release ${VERSION}"
           git push --force origin release/next
       - name: Open or update the release PR
+        id: pr
         if: steps.plan.outputs.version
         uses: actions/github-script@v8
         env:
@@ -98,6 +102,25 @@ jobs:
         with:
           script: |
             const release = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/release.cjs`);
-            const url = await release.upsertReleasePR({ github, context }, JSON.parse(process.env.PLAN));
-            core.notice(`Release PR: ${url}`);
+            const pull = await release.upsertReleasePR({ github, context }, JSON.parse(process.env.PLAN));
+            core.setOutput("number", pull.number);
+            core.notice(`Release PR: ${pull.url}`);
+      # Approved by the same app as admins' PRs (see auto-approve.yml), so the release PR can auto-merge too.
+      - name: Generate app token
+        id: app-token
+        if: steps.pr.outputs.number && env.CI_APP_ID != ''
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.CI_APP_ID }}
+          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+      - name: Approve the release PR
+        if: steps.app-token.outputs.token
+        uses: actions/github-script@v8
+        env:
+          PULL_NUMBER: ${{ steps.pr.outputs.number }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const release = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/release.cjs`);
+            await release.approveReleasePR({ github, context, core }, Number(process.env.PULL_NUMBER));
 

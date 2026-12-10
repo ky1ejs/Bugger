@@ -39,9 +39,20 @@ The release PR updates when either label is added or removed. The labels stay on
 
 To promote a pre-release to stable with nothing new merged, run the Release workflow from the Actions tab with kind `stable`. It opens the release PR with `release-stable`.
 
+## Approvals and checks
+
+`main` needs one approving review. A GitHub App approves the PRs that don't need a person's review, so they can auto-merge once the required checks pass:
+
+- `auto-approve.yml` approves PRs opened by a repository admin. Everyone else's PRs need an admin's review.
+- The Release workflow approves the release PR each time it updates it.
+
+The app's ID and private key are the `CI_APP_ID` and `CI_APP_PRIVATE_KEY` secrets. The app needs read and write access to pull requests. Without the secrets, nothing is approved, and an admin can still merge by bypassing the ruleset.
+
+GitHub Actions' own token can't do the approving, because its approvals don't count toward required reviews.
+
+The release PR is pushed with GitHub Actions' token, which starts no workflows. So the Release workflow runs Build and Test on the release branch itself, and the release PR gets the same checks as any other.
+
 ## Requirements
 
-- `main` needs one approval, and repository admins can bypass that on a PR. An admin merges a release PR, which GitHub Actions opens, without waiting for a review.
 - The repository setting "Allow GitHub Actions to create and approve pull requests" must be on, or the workflow can't open the release PR.
 - If a release PR merges before the workflow has updated it for the newest merge, and its version is now wrong, the workflow tags nothing and opens a new release PR with the right version.
-- The release PR is pushed by GitHub Actions, so the Build and Test workflows don't run on it. It changes only the README.
