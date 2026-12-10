@@ -353,55 +353,104 @@ test("the app approves only the commit the run pushed, once", async () => {
   await assert.rejects(approve("def"), /isn't the release PR/);
 });
 
-test("admins' PRs are approved only when an admin pushed the newest commit", async () => {
+test("admins' PRs are approved only when admins made every push since the branch came from main", async () => {
   const permissions = { kyle: "admin", sam: "write" };
-  const activity = [];
+  let activity = [];
+  let comparison = "behind";
   const reviews = [];
   const created = [];
+  const refs = [];
+  const warnings = [];
+  const pull = { number: 7, user: { login: "kyle" }, head: { ref: "feature", sha: "c", repo: { full_name: "ky1ejs/Bugger" } } };
+  let currentSha = "c";
   const github = {
-    paginate: async () => reviews,
-    request: async () => ({ data: activity }),
+    paginate: Object.assign(async () => reviews, {
+      iterator: async function* (route, { ref }) {
+        refs.push(ref);
+        // Two pages, to check the walk goes on past the first.
+        yield { data: activity.slice(0, 1) };
+        yield { data: activity.slice(1) };
+      },
+    }),
     rest: {
       repos: {
         getCollaboratorPermissionLevel: async ({ username }) => {
           if (!permissions[username]) throw Object.assign(new Error("Not Found"), { status: 404 });
           return { data: { permission: permissions[username] } };
         },
+        compareCommitsWithBasehead: async ({ basehead }) => {
+          assert.match(basehead, /^main\.\.\./);
+          return { data: { status: comparison } };
+        },
       },
-      pulls: { createReview: async (args) => created.push([args.pull_number, args.commit_id]) },
+      pulls: { get: async () => ({ data: { head: { sha: currentSha } } }) },
     },
   };
-  const pull = { number: 7, user: { login: "kyle" }, head: { ref: "feature", sha: "abc", repo: { full_name: "ky1ejs/Bugger" } } };
+  const approver = { rest: { pulls: { createReview: async (args) => created.push([args.pull_number, args.commit_id]) } } };
+  const payload = { pull_request: pull, repository: { default_branch: "main" } };
   const approve = () =>
-    release.approveAdminPR({ github, context: { ...context, payload: { pull_request: pull } }, core: { ...core, warning() {} } }, { appLogin: "kbot[bot]", attempts: 2, delayMs: 1 });
+    release.approveAdminPR(
+      { github, context: { ...context, payload }, core: { ...core, warning: (message) => warnings.push(message) } },
+      { approver, appLogin: "kbot[bot]", attempts: 2, delayMs: 1 },
+    );
+  const push = (after, login, activity_type = "push") => ({ after, activity_type, actor: login ? { login } : null });
 
-  // No push recorded yet for this commit.
+  // The log doesn't show the newest push yet.
+  activity = [push("b", "kyle"), push("a", "kyle", "branch_creation")];
+  await approve();
+  assert.equal(created.length, 0);
+  assert.deepEqual(new Set(refs), new Set(["refs/heads/feature"]));
+
+  // A collaborator pushed before the admin's latest push.
+  activity = [push("c", "kyle"), push("b", "sam"), push("a", "kyle", "branch_creation")];
   await approve();
   assert.equal(created.length, 0);
 
-  // A collaborator pushed the newest commit, even if an admin marks the PR ready afterwards.
-  activity.push({ after: "abc", actor: { login: "sam" } });
+  // An admin created the branch from a collaborator's commit that isn't on main.
+  activity = [push("c", "kyle"), push("a", "kyle", "branch_creation")];
+  comparison = "diverged";
   await approve();
   assert.equal(created.length, 0);
 
-  // An admin's later push of the same commit counts, since the log is newest first.
-  activity.unshift({ after: "abc", actor: { login: "kyle" } });
+  // The log doesn't reach back to the branch's creation.
+  activity = [push("c", "kyle"), push("b", "kyle")];
+  comparison = "behind";
   await approve();
-  assert.deepEqual(created, [[7, "abc"]]);
+  assert.equal(created.length, 0);
 
-  reviews.push({ state: "APPROVED", commit_id: "abc", user: { login: "kbot[bot]" } });
+  // Admins made every push since the branch came from main. Pushes before an earlier deletion don't matter.
+  activity = [push("c", "kyle"), push("a", "kyle", "branch_creation"), push("z", "sam")];
+  await approve();
+  assert.deepEqual(created, [[7, "c"]]);
+
+  reviews.push({ state: "APPROVED", commit_id: "c", user: { login: "kbot[bot]" } });
   await approve();
   assert.equal(created.length, 1);
+  reviews.length = 0;
 
-  // Someone who isn't a collaborator, or a fork, or a non-admin author, gets no approval.
-  activity.unshift({ after: "def", actor: { login: "stranger" } });
-  pull.head.sha = "def";
+  // The PR moved on while this ran.
+  currentSha = "d";
   await approve();
+  assert.equal(created.length, 1);
+  currentSha = "c";
+
+  // A push by an account with no access, a fork, or a non-admin author.
+  activity = [push("c", null), push("a", "kyle", "branch_creation")];
+  await approve();
+  activity = [push("c", "kyle"), push("a", "kyle", "branch_creation")];
   pull.head.repo.full_name = "sam/Bugger";
-  activity.unshift({ after: "def", actor: { login: "kyle" } });
   await approve();
   pull.head.repo.full_name = "ky1ejs/Bugger";
   pull.user.login = "sam";
   await approve();
   assert.equal(created.length, 1);
+
+  // A failed read leaves the PR for a review, with a warning, rather than failing the job.
+  pull.user.login = "kyle";
+  github.rest.repos.compareCommitsWithBasehead = async () => {
+    throw new Error("Resource not accessible");
+  };
+  await approve();
+  assert.equal(created.length, 1);
+  assert.match(warnings.at(-1), /Resource not accessible/);
 });

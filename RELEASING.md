@@ -43,16 +43,16 @@ To promote a pre-release to stable with nothing new merged, run the Release work
 
 `main` needs one approving review. The kbot app approves the PRs that don't need a person's review:
 
-- `auto-approve.yml` approves a PR into `main` when a repository admin opened it from a branch of this repository, and an admin made the push that produced its newest commit. The repository's activity log shows who pushed. A push by anyone else, or a PR from a fork, needs an admin's review.
+- `auto-approve.yml` approves a PR into `main` when a repository admin opened it from a branch of this repository, and admins made every push to that branch since it was created from a commit already on `main`. The repository's activity log shows who pushed. A push by anyone else, or a PR from a fork, needs an admin's review. If the log doesn't reach back to the branch's creation, as for a branch older than the log, the PR needs a review too.
 - The Release workflow approves each commit it pushes to the release PR. GitHub Actions opens that PR, and can't approve a PR it opened.
 
-Auto-merge waits only for the checks the `main` ruleset requires. Without required checks, an approved PR merges straight away, before CI finishes. So the ruleset requires `build-bugger`, `build-demo-app`, `test-demo` and `test-release-scripts`.
+Auto-merge waits only for the checks the `main` ruleset requires. Without required checks, an approved PR merges straight away, before CI finishes. So the ruleset must require `build-bugger`, `build-demo-app`, `test-demo` and `test-release-scripts`.
 
 The release PR is pushed with GitHub Actions' token, which starts no workflows. So the Release workflow runs Build and Test on the release branch itself, and the release PR gets the same checks as any other.
 
 ### The kbot app
 
-The approvals come from kbot, one GitHub App shared by the owner's personal repositories. It has read and write access to pull requests and nothing else, and is installed only on the repositories that use it. Each run asks for a token for this repository alone, so a run here can't approve a PR in another repository.
+The approvals come from kbot, one GitHub App shared by the owner's personal repositories. It has read and write access to pull requests and nothing else, and is installed only on the repositories that use it. Each run asks for a token for this repository alone, so a run here can't approve a PR in another repository. The workflows use that token only to approve, and read with GitHub Actions' own token, so the app needs no other access in a private repository either.
 
 Its ID and private key are the `KBOT_APP_ID` and `KBOT_APP_PRIVATE_KEY` secrets of this repository's `kbot` environment. That environment must be limited to the `main` branch, so no workflow on another branch can use the app to approve its own PR. Create the environment and limit it before adding the secrets: GitHub creates a missing environment, with no branch limit, the first time a workflow names it. Without the secrets, nothing is approved, and an admin can still merge by bypassing the ruleset.
 
@@ -62,5 +62,6 @@ The Release workflow uses the `kbot` environment, so a manual run must be starte
 
 ## Requirements
 
+- The `main` ruleset must require the `build-bugger`, `build-demo-app`, `test-demo` and `test-release-scripts` checks, or an approved PR set to auto-merge merges before CI finishes.
 - The repository setting "Allow GitHub Actions to create and approve pull requests" must be on, or the workflow can't open the release PR. It also lets a workflow approve PRs with GitHub Actions' token, which matters only if someone other than an admin gets write access.
 - If a release PR merges before the workflow has updated it for the newest merge, and its version is now wrong, the workflow tags nothing and opens a new release PR with the right version.

@@ -491,51 +491,72 @@ async function isAdmin(github, context, login) {
   }
 }
 
-// Who pushed the commit a branch is at, from the repository's activity log. Commit authors can be anyone,
-// so the push is what shows who made the change. GitHub can take a moment to log a push.
-async function pusherOf({ github, context }, { branch, sha, attempts, delayMs }) {
+// Every push to a branch since it was last created, newest first, from the repository's activity log.
+// Commit authors can be anyone, so the pushes show who changed the branch. Returns null if the log doesn't
+// yet show the push that left the branch at sha, or doesn't reach back to the branch's creation.
+async function pushesSinceCreation({ github, context }, { branch, sha, attempts, delayMs }) {
   for (let attempt = 1; attempt <= attempts; attempt++) {
-    const { data } = await github.request("GET /repos/{owner}/{repo}/activity", {
+    const entries = [];
+    let created = false;
+    const pages = github.paginate.iterator("GET /repos/{owner}/{repo}/activity", {
       ...context.repo,
       ref: `refs/heads/${branch}`,
       per_page: 100,
     });
-    // Newest first, so this is the latest push that left the branch at sha.
-    const push = data.find((activity) => activity.after === sha);
-    if (push) return push.actor?.login ?? null;
+    for await (const { data } of pages) {
+      for (const entry of data) {
+        entries.push(entry);
+        if (entry.activity_type === "branch_creation") {
+          created = true;
+          break;
+        }
+      }
+      if (created) break;
+    }
+    // GitHub can take a moment to log a push.
+    if (entries[0]?.after === sha) return created ? entries : null;
     if (attempt < attempts) await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
   return null;
 }
 
-// Approves a PR that a repository admin opened, when an admin also made the push that produced its newest commit.
-// Anyone else's change still needs a person's review.
-async function approveAdminPR({ github, context, core }, { appLogin, attempts = 5, delayMs = 3000 }) {
+// Approves a PR into main that a repository admin opened from this repository, when admins made every push to
+// its branch since the branch was created from a commit already on main. Anyone else's change needs a review.
+// github reads with the job's own token; approver is a client with the app's token and only approves.
+async function approveAdminPR({ github, context, core }, { approver, appLogin, attempts = 5, delayMs = 3000 }) {
   const pull = context.payload.pull_request;
-  if (pull.head.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
-    core.info("This PR comes from a fork, so it needs a review.");
-    return;
-  }
-  if (!(await isAdmin(github, context, pull.user.login))) {
-    core.info(`${pull.user.login} isn't an admin, so this PR needs a review.`);
-    return;
-  }
   const sha = pull.head.sha;
-  const pusher = await pusherOf({ github, context }, { branch: pull.head.ref, sha, attempts, delayMs });
-  if (!pusher) {
-    core.warning(`Couldn't find who pushed ${sha.slice(0, 7)}, so this PR needs a review.`);
+  const needsReview = (reason) => core.info(`${reason}, so this PR needs a review.`);
+  try {
+    if (pull.head.repo?.full_name !== `${context.repo.owner}/${context.repo.repo}`) return needsReview("This PR comes from a fork");
+    if (!(await isAdmin(github, context, pull.user.login))) return needsReview(`${pull.user.login} isn't an admin`);
+
+    const pushes = await pushesSinceCreation({ github, context }, { branch: pull.head.ref, sha, attempts, delayMs });
+    if (!pushes) return needsReview(`The activity log doesn't show every push to ${pull.head.ref} up to ${sha.slice(0, 7)}`);
+    for (const login of new Set(pushes.map((push) => push.actor?.login))) {
+      if (!(await isAdmin(github, context, login))) return needsReview(`${login ?? "An unknown account"} pushed to ${pull.head.ref}`);
+    }
+    const start = pushes[pushes.length - 1].after;
+    const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({
+      ...context.repo,
+      basehead: `${context.payload.repository.default_branch}...${start}`,
+    });
+    if (!["behind", "identical"].includes(comparison.status)) {
+      return needsReview(`${pull.head.ref} was created from ${start.slice(0, 7)}, which isn't on the default branch`);
+    }
+
+    const { data: current } = await github.rest.pulls.get({ ...context.repo, pull_number: pull.number });
+    if (current.head.sha !== sha) return needsReview(`The PR moved on to ${current.head.sha.slice(0, 7)} while this ran`);
+    const reviews = await github.paginate(github.rest.pulls.listReviews, { ...context.repo, pull_number: pull.number });
+    if (reviews.some((review) => review.state === "APPROVED" && review.commit_id === sha && review.user.login === appLogin)) {
+      core.info("Already approved at this commit.");
+      return;
+    }
+  } catch (error) {
+    core.warning(`Couldn't check this PR (${error.message}), so it needs a review.`);
     return;
   }
-  if (!(await isAdmin(github, context, pusher))) {
-    core.info(`${pusher} pushed ${sha.slice(0, 7)} and isn't an admin, so this PR needs a review.`);
-    return;
-  }
-  const reviews = await github.paginate(github.rest.pulls.listReviews, { ...context.repo, pull_number: pull.number });
-  if (reviews.some((review) => review.state === "APPROVED" && review.commit_id === sha && review.user.login === appLogin)) {
-    core.info("Already approved at this commit.");
-    return;
-  }
-  await github.rest.pulls.createReview({ ...context.repo, pull_number: pull.number, commit_id: sha, event: "APPROVE" });
+  await approver.rest.pulls.createReview({ ...context.repo, pull_number: pull.number, commit_id: sha, event: "APPROVE" });
   core.notice(`Approved #${pull.number} at ${sha.slice(0, 7)}.`);
 }
 
