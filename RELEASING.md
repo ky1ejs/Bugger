@@ -41,18 +41,22 @@ To promote a pre-release to stable with nothing new merged, run the Release work
 
 ## Approvals and checks
 
-`main` needs one approving review. A GitHub App approves the PRs that don't need a person's review, so they can auto-merge once the required checks pass:
+`main` needs one approving review. A GitHub App approves the PRs that don't need a person's review:
 
-- `auto-approve.yml` approves PRs opened by a repository admin. Everyone else's PRs need an admin's review.
-- The Release workflow approves the release PR each time it updates it.
+- `auto-approve.yml` approves a PR when a repository admin opened it and made the latest change. A push by anyone else needs an admin's review.
+- The Release workflow approves each commit it pushes to the release PR. GitHub Actions opens that PR, and can't approve a PR it opened.
 
-The app's ID and private key are the `CI_APP_ID` and `CI_APP_PRIVATE_KEY` secrets. The app needs read and write access to pull requests. Without the secrets, nothing is approved, and an admin can still merge by bypassing the ruleset.
-
-GitHub Actions' own token can't do the approving, because its approvals don't count toward required reviews.
+Auto-merge waits only for the checks the `main` ruleset requires. Without required checks, an approved PR merges straight away, before CI finishes. So the ruleset requires `build-bugger`, `build-demo-app`, `test-demo` and `test-release-scripts`.
 
 The release PR is pushed with GitHub Actions' token, which starts no workflows. So the Release workflow runs Build and Test on the release branch itself, and the release PR gets the same checks as any other.
 
+### Setting up the app
+
+The app needs read and write access to pull requests, and must be installed on this repository. Its ID and private key are the `CI_APP_ID` and `CI_APP_PRIVATE_KEY` secrets of the `ci-app` environment. That environment must be limited to the `main` branch, so no workflow on another branch can use the app to approve its own PR. Without the secrets, nothing is approved, and an admin can still merge by bypassing the ruleset.
+
+The Release workflow uses the `ci-app` environment, so a manual run must be started on `main`.
+
 ## Requirements
 
-- The repository setting "Allow GitHub Actions to create and approve pull requests" must be on, or the workflow can't open the release PR.
+- The repository setting "Allow GitHub Actions to create and approve pull requests" must be on, or the workflow can't open the release PR. It also lets a workflow approve PRs with GitHub Actions' token, which matters only if someone other than an admin gets write access.
 - If a release PR merges before the workflow has updated it for the newest merge, and its version is now wrong, the workflow tags nothing and opens a new release PR with the right version.

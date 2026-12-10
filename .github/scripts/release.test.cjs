@@ -313,32 +313,42 @@ test("opening the release PR labels it and runs Build and Test on the release br
   assert.deepEqual(dispatched, [["build.yml", "release/next"], ["test.yml", "release/next"]]);
 });
 
-test("the app approves the release PR once per commit, and nothing else", async () => {
+test("the app approves only the commit the run pushed, once", async () => {
   const reviews = [];
   const created = [];
+  const warnings = [];
   const pull = { head: { ref: "release/next", sha: "abc", repo: { full_name: "ky1ejs/Bugger" } } };
   const github = {
     paginate: async () => reviews,
     rest: {
       pulls: {
         get: async () => ({ data: pull }),
-        listReviews: async () => ({ data: reviews }),
         createReview: async (args) => created.push([args.pull_number, args.commit_id, args.event]),
       },
     },
   };
+  const quietCore = { ...core, warning: (message) => warnings.push(message) };
+  const approve = (sha) =>
+    release.approveReleasePR({ github, context, core: quietCore }, { pullNumber: 99, sha, appLogin: "bugger-ci[bot]", attempts: 2, delayMs: 1 });
 
-  await release.approveReleasePR({ github, context, core }, 99);
+  await approve("abc");
   assert.deepEqual(created, [[99, "abc", "APPROVE"]]);
 
-  reviews.push({ state: "APPROVED", commit_id: "abc", user: { type: "Bot" } });
-  await release.approveReleasePR({ github, context, core }, 99);
-  assert.equal(created.length, 1);
-
+  // Another bot's approval doesn't count as the app's own.
+  reviews.push({ state: "APPROVED", commit_id: "def", user: { login: "other[bot]" } });
   pull.head.sha = "def";
-  await release.approveReleasePR({ github, context, core }, 99);
+  await approve("def");
   assert.deepEqual(created[1], [99, "def", "APPROVE"]);
 
+  reviews.push({ state: "APPROVED", commit_id: "def", user: { login: "bugger-ci[bot]" } });
+  await approve("def");
+  assert.equal(created.length, 2);
+
+  // The PR moved on to a commit this run didn't push.
+  await approve("ghi");
+  assert.equal(created.length, 2);
+  assert.match(warnings[0], /not ghi/);
+
   pull.head.ref = "feature";
-  await assert.rejects(release.approveReleasePR({ github, context, core }, 99), /isn't the release PR/);
+  await assert.rejects(approve("def"), /isn't the release PR/);
 });

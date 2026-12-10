@@ -453,20 +453,31 @@ async function upsertReleasePR({ github, context }, plan) {
   return { number: pull.number, url: pull.html_url };
 }
 
-// Run with a GitHub App's token: GitHub Actions opened the release PR, and its own token can't approve it.
-// main dismisses approvals on push, so this approves each new commit on the release branch.
-async function approveReleasePR({ github, context, core }, pullNumber) {
-  const { data: pull } = await github.rest.pulls.get({ ...context.repo, pull_number: pullNumber });
-  if (pull.head.ref !== RELEASE_BRANCH || pull.head.repo.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
-    throw new Error(`#${pullNumber} isn't the release PR.`);
+// Run with a GitHub App's token: GitHub Actions opened the release PR, and can't approve its own PR.
+// main dismisses approvals on push, so this approves each commit the Release workflow pushes, and only that commit.
+async function approveReleasePR({ github, context, core }, { pullNumber, sha, appLogin, attempts = 10, delayMs = 3000 }) {
+  let pull;
+  for (let attempt = 1; ; attempt++) {
+    ({ data: pull } = await github.rest.pulls.get({ ...context.repo, pull_number: pullNumber }));
+    if (pull.head.ref !== RELEASE_BRANCH || pull.head.repo.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
+      throw new Error(`#${pullNumber} isn't the release PR.`);
+    }
+    if (pull.head.sha === sha) break;
+    // GitHub can take a moment to move the PR to a force-pushed commit.
+    if (attempt === attempts) {
+      core.warning(`The release PR is at ${pull.head.sha.slice(0, 7)}, not ${sha.slice(0, 7)}, which this run pushed. Not approving it.`);
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
+
   const reviews = await github.paginate(github.rest.pulls.listReviews, { ...context.repo, pull_number: pullNumber });
-  if (reviews.some((review) => review.state === "APPROVED" && review.commit_id === pull.head.sha && review.user.type === "Bot")) {
+  if (reviews.some((review) => review.state === "APPROVED" && review.commit_id === sha && review.user.login === appLogin)) {
     core.info("The release PR is already approved at this commit.");
     return;
   }
-  await github.rest.pulls.createReview({ ...context.repo, pull_number: pullNumber, commit_id: pull.head.sha, event: "APPROVE" });
-  core.notice(`Approved release PR #${pullNumber}.`);
+  await github.rest.pulls.createReview({ ...context.repo, pull_number: pullNumber, commit_id: sha, event: "APPROVE" });
+  core.notice(`Approved release PR #${pullNumber} at ${sha.slice(0, 7)}.`);
 }
 
 module.exports = {

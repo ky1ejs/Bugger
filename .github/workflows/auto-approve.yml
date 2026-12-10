@@ -1,14 +1,12 @@
 name: Auto-approve
 
-# main needs one approval. This approves PRs opened by a repository admin, so they can auto-merge once the
-# required checks pass, as in Cut. Everyone else's PRs still need an admin's review.
+# main needs one approval. This approves PRs from repository admins, so they can auto-merge once the
+# required checks pass, as in Cut. Everyone else's PRs still need an admin's review. See RELEASING.md.
 #
-# The approval comes from a GitHub App, because approvals by GitHub Actions' own token don't count toward
-# required reviews. It needs the CI_APP_ID and CI_APP_PRIVATE_KEY secrets; without them this does nothing.
-# Release PRs are approved by the Release workflow, since GitHub Actions opens them and they don't start this.
-
+# The approval comes from a GitHub App whose ID and key are secrets of the ci-app environment, which only
+# main can use. So no workflow on another branch can mint the app's token and approve its own PR.
 # pull_request_target runs this file as it is on main, never a PR's copy, and checks out no PR code.
-# So a PR can't edit it to approve itself.
+# Without the secrets, this approves nothing.
 on:
   pull_request_target:
     types: [ opened, reopened, synchronize, ready_for_review ]
@@ -18,6 +16,7 @@ permissions: {}
 jobs:
   approve:
     runs-on: ubuntu-latest
+    environment: ci-app
     env:
       CI_APP_ID: ${{ secrets.CI_APP_ID }}
     steps:
@@ -28,26 +27,27 @@ jobs:
         with:
           app-id: ${{ secrets.CI_APP_ID }}
           private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
-      - name: Approve if the author is an admin
+      - name: Approve if an admin opened the PR and made this change
         if: steps.app-token.outputs.token
         uses: actions/github-script@v8
+        env:
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           script: |
             const pull = context.payload.pull_request;
-            const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
-              ...context.repo,
-              username: pull.user.login,
-            });
-            if (data.permission !== "admin") {
-              core.info(`${pull.user.login} has ${data.permission} permission, so this PR needs a review.`);
-              return;
+            // The author opened the PR, and the sender made this event: on synchronize, whoever pushed.
+            // Both must be admins, so a collaborator's push to an admin's PR still needs a review.
+            for (const login of new Set([pull.user.login, context.payload.sender.login])) {
+              const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username: login });
+              if (data.permission !== "admin") {
+                core.info(`${login} has ${data.permission} permission, so this PR needs a review.`);
+                return;
+              }
             }
+            const appLogin = `${process.env.APP_SLUG}[bot]`;
             const reviews = await github.paginate(github.rest.pulls.listReviews, { ...context.repo, pull_number: pull.number });
-            const approved = reviews.some(
-              (review) => review.state === "APPROVED" && review.commit_id === pull.head.sha && review.user.type === "Bot",
-            );
-            if (approved) {
+            if (reviews.some((r) => r.state === "APPROVED" && r.commit_id === pull.head.sha && r.user.login === appLogin)) {
               core.info("Already approved at this commit.");
               return;
             }
@@ -57,4 +57,4 @@ jobs:
               commit_id: pull.head.sha,
               event: "APPROVE",
             });
-            core.notice(`Approved #${pull.number} by admin ${pull.user.login}.`);
+            core.notice(`Approved #${pull.number} at ${pull.head.sha.slice(0, 7)}.`);
