@@ -147,25 +147,23 @@ final class BuggerScreenshotCarouselViewModel: BuggerReportProviding, Screenshot
     @MainActor
     @discardableResult
     func replaceAnnotatedImage(for id: UUID, with image: UIImage) -> Bool {
-        guard
-            let index = items.firstIndex(where: { $0.id == id }),
-            let pngData = image.pngData()
-        else {
+        guard let index = items.firstIndex(where: { $0.id == id }) else {
             return false
         }
+        let jpegData = BuggerImageEncoding.jpegData(from: image)
 
         let current = items[index]
         let updatedAttachment = BugReportAttachment(
             id: current.attachment.id,
-            data: pngData,
-            mimeType: "image/png",
+            data: jpegData,
+            mimeType: BuggerImageEncoding.mimeType,
             filename: Self.annotatedFilename(from: current.attachment.filename)
         )
         hasChanges = true
         items[index] = BuggerScreenshotItem(
             id: current.id,
             attachment: updatedAttachment,
-            thumbnail: Self.makeThumbnail(from: pngData)
+            thumbnail: Self.makeThumbnail(from: jpegData)
         )
         return true
     }
@@ -217,7 +215,7 @@ final class BuggerScreenshotCarouselViewModel: BuggerReportProviding, Screenshot
             let originalFilename,
             !originalFilename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else {
-            return "attachment-annotated.png"
+            return "attachment-annotated.\(BuggerImageEncoding.fileExtension)"
         }
 
         let trimmed = originalFilename.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -227,7 +225,7 @@ final class BuggerScreenshotCarouselViewModel: BuggerReportProviding, Screenshot
         } else {
             stem = trimmed
         }
-        return "\(stem)-annotated.png"
+        return "\(stem)-annotated.\(BuggerImageEncoding.fileExtension)"
     }
 }
 
@@ -235,7 +233,7 @@ struct BuggerScreenshotItem: Identifiable {
     let id: UUID
     let attachment: BugReportAttachment
     let thumbnail: UIImage?
-    /// Decoded once here, not on every render: a full-screen PNG takes noticeable time to decode.
+    /// Decoded once here, not on every render: a full-screen image takes noticeable time to decode.
     let decodedImage: UIImage?
 
     var data: Data {
@@ -293,14 +291,11 @@ extension BuggerScreenshotSource {
                 for item in items {
                     if let itemData = try? await item.loadTransferable(type: Data.self) {
                         let contentType = item.supportedContentTypes.first
-                        let mimeType = contentType?.preferredMIMEType ?? "application/octet-stream"
-                        let fileExtension = contentType?.preferredFilenameExtension
-                        let filename = fileExtension.map { "attachment.\($0)" }
                         attachments.append(
-                            BugReportAttachment(
+                            BuggerImageEncoding.pickedAttachment(
                                 data: itemData,
-                                mimeType: mimeType,
-                                filename: filename
+                                mimeType: contentType?.preferredMIMEType,
+                                fileExtension: contentType?.preferredFilenameExtension
                             )
                         )
                     }

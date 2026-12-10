@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Captures what the app is showing, as a PNG attachment for a bug report.
+/// Captures what the app is showing, as a JPEG attachment for a bug report.
 ///
 /// Capture before presenting `BuggerScreen`, then pass the result in, so the
 /// screenshot shows the app and not Bugger:
@@ -22,7 +22,7 @@ import UIKit
 /// are filled with black.
 @MainActor
 public enum BuggerScreenCapture {
-    static let filename = "screenshot.png"
+    static let filename = "screenshot.\(BuggerImageEncoding.fileExtension)"
 
     /// Captures the visible windows of a scene, composited in window-level order.
     ///
@@ -31,7 +31,7 @@ public enum BuggerScreenCapture {
     ///     `view.window?.windowScene`. Defaults to the foreground scene holding the key window.
     ///   - includingWindow: Decides which windows are drawn. Defaults to `isAppWindow(_:)`,
     ///     which leaves out the keyboard's system windows.
-    /// - Returns: A PNG attachment, or `nil` if there is no scene or nothing visible to capture.
+    /// - Returns: A JPEG attachment at the screen's full resolution, or `nil` if there is no scene or nothing visible to capture.
     public static func capture(
         scene: UIWindowScene? = nil,
         includingWindow: @MainActor (UIWindow) -> Bool = isAppWindow
@@ -97,7 +97,7 @@ public enum BuggerScreenCapture {
         format.scale = scale > 0 ? scale : 1
         format.opaque = true
         let renderer = UIGraphicsImageRenderer(bounds: bounds, format: format)
-        let data = renderer.pngData { context in
+        let data = renderer.jpegData(withCompressionQuality: BuggerImageEncoding.jpegCompressionQuality) { context in
             UIColor.systemBackground.setFill()
             context.fill(bounds)
             for window in visibleWindows {
@@ -108,7 +108,7 @@ public enum BuggerScreenCapture {
                 context.fill(rect)
             }
         }
-        return BugReportAttachment(data: data, mimeType: "image/png", filename: filename)
+        return BugReportAttachment(data: data, mimeType: BuggerImageEncoding.mimeType, filename: filename)
     }
 
     /// Frames of the redacted views that are on screen in `windows`, in scene coordinates.

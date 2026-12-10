@@ -19,7 +19,7 @@ Bugger lets people report bugs and send feedback from inside your iOS app. They 
 Add Bugger with Swift Package Manager. In Xcode, choose File > Add Package Dependencies and enter `https://github.com/ky1ejs/Bugger`. Or add it in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/ky1ejs/Bugger", exact: "2.0.0-beta.2")
+.package(url: "https://github.com/ky1ejs/Bugger", exact: "2.0.0-beta.3")
 ```
 
 Versions 0.x and 1.0.0 are an older, unrelated API.
@@ -99,7 +99,7 @@ Notes:
 
 ## Screenshots
 
-`BuggerScreenCapture` captures the app's screen as a PNG attachment. Capture before presenting `BuggerScreen`, so the image shows the app and not Bugger, then pass it in:
+`BuggerScreenCapture` captures the app's screen as a JPEG attachment. Capture before presenting `BuggerScreen`, so the image shows the app and not Bugger, then pass it in:
 
 ```swift
 let screenshot = BuggerScreenCapture.capture()
@@ -107,7 +107,7 @@ let screenshot = BuggerScreenCapture.capture()
 BuggerScreen(bugger: bugger, screenshots: [screenshot].compactMap { $0 })
 ```
 
-The reporter sees the screenshot in the report and can annotate or remove it. With `allowsPhotoLibrary: true` (the default), an "Add" tile also lets them attach screenshots from the photo library. With `false`, only the screenshots you pass in are shown.
+The reporter sees the screenshot in the report and can annotate or remove it. With `allowsPhotoLibrary: true` (the default), an "Add" tile also lets them attach screenshots from the photo library, which Bugger re-encodes as JPEG. With `false`, only the screenshots you pass in are shown.
 
 `BuggerScreen` reads its arguments once, when it first appears. A parent view re-rendering doesn't reset what the reporter typed, attached or removed.
 
@@ -123,7 +123,7 @@ Black out sensitive views, such as account numbers or messages, with `.buggerRed
 
 In an app with more than one scene, pass the scene to capture, for example `BuggerScreenCapture.capture(scene: view.window?.windowScene)`. Otherwise Bugger picks the foreground scene that holds the key window.
 
-The image is a lossless PNG at the screen's full resolution, so text stays legible. A full-screen capture can be a few megabytes.
+The image is a JPEG at the screen's full resolution and quality 0.85, so text stays readable and the upload is much smaller than a PNG, most of all on screens with photos or artwork. Annotated screenshots are saved the same way.
 
 ## Speech Input
 
@@ -207,8 +207,8 @@ Content-Type: application/json
 
 <report JSON, below>
 --Bugger-<uuid>
-Content-Disposition: form-data; name="attachment"; filename="screenshot.png"
-Content-Type: image/png
+Content-Disposition: form-data; name="attachment"; filename="screenshot.jpg"
+Content-Type: image/jpeg
 
 <file bytes>
 --Bugger-<uuid>--
@@ -233,7 +233,7 @@ There is one `attachment` part per file, possibly none. The report JSON:
     "appBuild": "412"
   },
   "attachments": [
-    { "id": "AE6CAF7A-640B-47E7-894B-060D23DC4FFC", "filename": "screenshot.png", "mimeType": "image/png" }
+    { "id": "AE6CAF7A-640B-47E7-894B-060D23DC4FFC", "filename": "screenshot.jpg", "mimeType": "image/jpeg" }
   ]
 }
 ```

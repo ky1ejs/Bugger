@@ -55,11 +55,11 @@ final class BuggerScreenshotAnnotationTests: XCTestCase {
         XCTAssertEqual(viewModel.items[0].attachment.id, originalAttachmentID)
     }
 
-    func testReplacingAnnotatedImageSetsMimeTypeToPNG() {
+    func testReplacingAnnotatedImageEncodesJPEG() {
         let originalAttachment = BugReportAttachment(
             data: makeImageData(color: .systemBlue),
-            mimeType: "image/jpeg",
-            filename: "screen.jpg"
+            mimeType: "image/png",
+            filename: "screen.png"
         )
 
         let viewModel = BuggerScreenshotCarouselViewModel(source: .previewMock)
@@ -68,7 +68,10 @@ final class BuggerScreenshotAnnotationTests: XCTestCase {
 
         let replaced = viewModel.replaceAnnotatedImage(for: itemID, with: makeImage(color: .systemRed))
         XCTAssertTrue(replaced)
-        XCTAssertEqual(viewModel.items[0].attachment.mimeType, "image/png")
+        let attachment = viewModel.items[0].attachment
+        XCTAssertEqual(attachment.mimeType, "image/jpeg")
+        XCTAssertEqual(attachment.filename, "screen-annotated.jpg")
+        XCTAssertEqual(Array(attachment.data.prefix(3)), [0xFF, 0xD8, 0xFF])
     }
 
     private func makeImageData(color: UIColor) -> Data {
