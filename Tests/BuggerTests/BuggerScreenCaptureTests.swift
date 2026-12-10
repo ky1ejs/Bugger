@@ -6,16 +6,29 @@ import UIKit
 final class BuggerScreenCaptureTests: XCTestCase {
     private let bounds = CGRect(x: 0, y: 0, width: 100, height: 200)
 
-    func testCaptureProducesJPEGAtBoundsTimesScale() throws {
+    func testCaptureIsAtBoundsTimesScale() throws {
         let window = makeWindow(frame: bounds, color: .red)
 
         let attachment = try XCTUnwrap(
             BuggerScreenCapture.capture(windows: [window], bounds: bounds, scale: 2)
         )
 
-        XCTAssertEqual(attachment.mimeType, "image/jpeg")
-        XCTAssertEqual(attachment.filename, "screenshot.jpg")
-        XCTAssertEqual(Array(attachment.data.prefix(3)), [0xFF, 0xD8, 0xFF])
+        // A flat screen is smaller as PNG.
+        XCTAssertEqual(attachment.mimeType, "image/png")
+        XCTAssertEqual(attachment.filename, "screenshot.png")
+        XCTAssertEqual(BuggerImageEncoding.recognizedFormat(of: attachment.data), .png)
+        let image = try XCTUnwrap(UIImage(data: attachment.data)?.cgImage)
+        XCTAssertEqual(image.width, 200)
+        XCTAssertEqual(image.height, 400)
+    }
+
+    func testCaptureIsCappedAtTwoX() throws {
+        let window = makeWindow(frame: bounds, color: .red)
+
+        let attachment = try XCTUnwrap(
+            BuggerScreenCapture.capture(windows: [window], bounds: bounds, scale: 3)
+        )
+
         let image = try XCTUnwrap(UIImage(data: attachment.data)?.cgImage)
         XCTAssertEqual(image.width, 200)
         XCTAssertEqual(image.height, 400)

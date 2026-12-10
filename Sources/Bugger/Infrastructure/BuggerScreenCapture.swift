@@ -1,7 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// Captures what the app is showing, as a JPEG attachment for a bug report.
+/// Captures what the app is showing, as an image attachment for a bug report: PNG or JPEG,
+/// whichever is smaller, at up to 2 pixels per point.
 ///
 /// Capture before presenting `BuggerScreen`, then pass the result in, so the
 /// screenshot shows the app and not Bugger:
@@ -22,7 +23,7 @@ import UIKit
 /// are filled with black.
 @MainActor
 public enum BuggerScreenCapture {
-    static let filename = "screenshot.\(BuggerImageEncoding.fileExtension)"
+    static let filenameStem = "screenshot"
 
     /// Captures the visible windows of a scene, composited in window-level order.
     ///
@@ -31,7 +32,8 @@ public enum BuggerScreenCapture {
     ///     `view.window?.windowScene`. Defaults to the foreground scene holding the key window.
     ///   - includingWindow: Decides which windows are drawn. Defaults to `isAppWindow(_:)`,
     ///     which leaves out the keyboard's system windows.
-    /// - Returns: A JPEG attachment at the screen's full resolution, or `nil` if there is no scene or nothing visible to capture.
+    /// - Returns: A PNG or JPEG attachment, whichever is smaller, at the screen's scale capped at 2x;
+    ///   or `nil` if there is no scene or nothing visible to capture.
     public static func capture(
         scene: UIWindowScene? = nil,
         includingWindow: @MainActor (UIWindow) -> Bool = isAppWindow
@@ -93,8 +95,9 @@ public enum BuggerScreenCapture {
         guard !visibleWindows.isEmpty, bounds.width > 0, bounds.height > 0 else { return nil }
 
         let redactedRects = redactedRects(in: visibleWindows)
-        let renderer = UIGraphicsImageRenderer(bounds: bounds, format: BuggerImageEncoding.rendererFormat(scale: scale))
-        let data = renderer.jpegData(withCompressionQuality: BuggerImageEncoding.jpegCompressionQuality) { context in
+        let format = BuggerImageEncoding.rendererFormat(scale: BuggerImageEncoding.cappedScale(scale))
+        let renderer = UIGraphicsImageRenderer(bounds: bounds, format: format)
+        let image = renderer.image { context in
             UIColor.systemBackground.setFill()
             context.fill(bounds)
             for window in visibleWindows {
@@ -105,7 +108,7 @@ public enum BuggerScreenCapture {
                 context.fill(rect)
             }
         }
-        return BugReportAttachment(data: data, mimeType: BuggerImageEncoding.mimeType, filename: filename)
+        return BuggerImageEncoding.smallestEncoding(of: image)?.attachment(filenameStem: filenameStem)
     }
 
     /// Frames of the redacted views that are on screen in `windows`, in scene coordinates.
@@ -139,6 +142,11 @@ public enum BuggerScreenCapture {
             current = candidate.superview
         }
         return false
+    }
+
+    /// The display scale of the scene Bugger would capture, or 2 if there is none.
+    static func currentDisplayScale() -> CGFloat {
+        defaultScene()?.traitCollection.displayScale ?? BuggerImageEncoding.maxScale
     }
 
     private static func defaultScene() -> UIWindowScene? {

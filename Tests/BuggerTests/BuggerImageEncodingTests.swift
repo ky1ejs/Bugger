@@ -5,36 +5,48 @@ import UniformTypeIdentifiers
 @testable import Bugger
 
 final class BuggerImageEncodingTests: XCTestCase {
-    func testJPEGKeepsFullPixelSize() throws {
-        let image = makeImage(size: CGSize(width: 100, height: 200), scale: 3, color: .red)
+    func testFlatImageIsSentAsPNG() throws {
+        let image = makeImage(size: CGSize(width: 200, height: 400), scale: 1, color: .red)
 
-        let data = BuggerImageEncoding.jpegData(from: image)
+        let encoded = try XCTUnwrap(BuggerImageEncoding.smallestEncoding(of: image))
 
-        XCTAssertEqual(Array(data.prefix(3)), [0xFF, 0xD8, 0xFF])
-        let decoded = try XCTUnwrap(UIImage(data: data)?.cgImage)
-        XCTAssertEqual(decoded.width, 300)
-        XCTAssertEqual(decoded.height, 600)
+        XCTAssertEqual(encoded.format, .png)
+        XCTAssertEqual(BuggerImageEncoding.recognizedFormat(of: encoded.data), .png)
+        XCTAssertEqual(encoded.attachment(filenameStem: "screenshot").filename, "screenshot.png")
+        XCTAssertEqual(encoded.mimeType, "image/png")
     }
 
-    func testRotatedImageIsEncodedUpright() throws {
+    func testPhotoLikeImageIsSentAsJPEG() throws {
+        let image = makePhotoLikeImage(width: 300, height: 300)
+
+        let encoded = try XCTUnwrap(BuggerImageEncoding.smallestEncoding(of: image))
+
+        XCTAssertEqual(encoded.format, .jpeg)
+        XCTAssertEqual(BuggerImageEncoding.recognizedFormat(of: encoded.data), .jpeg)
+        XCTAssertEqual(encoded.attachment(filenameStem: "screenshot").filename, "screenshot.jpg")
+        XCTAssertEqual(encoded.mimeType, "image/jpeg")
+        XCTAssertLessThan(encoded.data.count, try XCTUnwrap(image.pngData()).count)
+    }
+
+    func testRotatedImageIsPreparedUpright() throws {
         // 40x80 pixels stored sideways, with EXIF orientation 6: displayed as 80x40.
         let stored = makeImage(size: CGSize(width: 40, height: 80), scale: 1, color: .green)
         let rotatedJPEG = try jpegData(of: stored, exifOrientation: 6)
         let image = try XCTUnwrap(UIImage(data: rotatedJPEG))
         XCTAssertEqual(image.imageOrientation, .right)
 
-        let data = BuggerImageEncoding.jpegData(from: image)
+        let prepared = BuggerImageEncoding.prepared(image)
 
-        let decoded = try XCTUnwrap(UIImage(data: data))
-        XCTAssertEqual(decoded.imageOrientation, .up)
-        XCTAssertEqual(decoded.cgImage?.width, 80)
-        XCTAssertEqual(decoded.cgImage?.height, 40)
+        XCTAssertEqual(prepared.imageOrientation, .up)
+        XCTAssertEqual(prepared.cgImage?.width, 80)
+        XCTAssertEqual(prepared.cgImage?.height, 40)
     }
 
     func testTransparentAreasBecomeTheBackground() throws {
         let image = makeImage(size: CGSize(width: 20, height: 20), scale: 1, color: .clear)
 
-        let data = BuggerImageEncoding.jpegData(from: image)
+        let prepared = BuggerImageEncoding.prepared(image)
+        let data = try XCTUnwrap(prepared.jpegData(compressionQuality: 0.85))
 
         let pixel = try centerPixel(of: data)
         XCTAssertGreaterThan(pixel.red, 240)
@@ -42,26 +54,41 @@ final class BuggerImageEncodingTests: XCTestCase {
         XCTAssertGreaterThan(pixel.blue, 240)
     }
 
-    func testPickedImageIsReencodedAsJPEG() throws {
-        let png = try XCTUnwrap(makeImage(size: CGSize(width: 40, height: 80), scale: 1, color: .blue).pngData())
-
-        let attachment = BuggerImageEncoding.pickedAttachment(data: png, mimeType: "image/png", fileExtension: "png")
-
-        XCTAssertEqual(attachment.mimeType, "image/jpeg")
-        XCTAssertEqual(attachment.filename, "attachment.jpg")
-        let decoded = try XCTUnwrap(UIImage(data: attachment.data)?.cgImage)
-        XCTAssertEqual(decoded.width, 40)
-        XCTAssertEqual(decoded.height, 80)
+    func testScaleIsCappedAtTwo() {
+        XCTAssertEqual(BuggerImageEncoding.cappedScale(3), 2)
+        XCTAssertEqual(BuggerImageEncoding.cappedScale(2), 2)
+        XCTAssertEqual(BuggerImageEncoding.cappedScale(1), 1)
+        XCTAssertEqual(BuggerImageEncoding.downscaleFactor(forScreenScale: 3), 2.0 / 3.0, accuracy: 0.0001)
+        XCTAssertEqual(BuggerImageEncoding.downscaleFactor(forScreenScale: 2), 1)
+        XCTAssertEqual(BuggerImageEncoding.downscaleFactor(forScreenScale: 1), 1)
     }
 
-    func testPickedJPEGIsKeptAsItIs() throws {
-        let jpeg = try jpegData(of: makeImage(size: CGSize(width: 40, height: 80), scale: 1, color: .blue), exifOrientation: 1)
+    func testPickedScreenshotIsShrunkToTwoX() throws {
+        let png = try XCTUnwrap(makeImage(size: CGSize(width: 300, height: 600), scale: 1, color: .blue).pngData())
 
-        let attachment = BuggerImageEncoding.pickedAttachment(data: jpeg, mimeType: "image/jpeg", fileExtension: "jpeg")
+        let attachment = BuggerImageEncoding.pickedAttachment(
+            data: png,
+            mimeType: "image/png",
+            fileExtension: "png",
+            scaledBy: BuggerImageEncoding.downscaleFactor(forScreenScale: 3)
+        )
 
-        XCTAssertEqual(attachment.data, jpeg)
-        XCTAssertEqual(attachment.mimeType, "image/jpeg")
-        XCTAssertEqual(attachment.filename, "attachment.jpg")
+        let decoded = try XCTUnwrap(UIImage(data: attachment.data)?.cgImage)
+        XCTAssertEqual(decoded.width, 200)
+        XCTAssertEqual(decoded.height, 400)
+        XCTAssertEqual(attachment.filename, "attachment.png")
+        XCTAssertEqual(attachment.mimeType, "image/png")
+    }
+
+    func testPickIsNeverMadeBigger() throws {
+        let photo = makePhotoLikeImage(width: 200, height: 200)
+        for original in [try XCTUnwrap(photo.pngData()), try jpegData(of: photo, exifOrientation: 1)] {
+            let attachment = BuggerImageEncoding.pickedAttachment(data: original, mimeType: nil, fileExtension: nil)
+
+            XCTAssertLessThanOrEqual(attachment.data.count, original.count)
+            let format = try XCTUnwrap(BuggerImageEncoding.recognizedFormat(of: attachment.data))
+            XCTAssertEqual(attachment.mimeType, format == .png ? "image/png" : "image/jpeg")
+        }
     }
 
     func testPickedDataThatIsNotAnImageIsKept() {
@@ -84,6 +111,31 @@ final class BuggerImageEncodingTests: XCTestCase {
             color.setFill()
             context.fill(CGRect(origin: .zero, size: size))
         }
+    }
+
+    /// A smooth gradient with grain, which compresses like a photo: badly as PNG, well as JPEG.
+    private func makePhotoLikeImage(width: Int, height: Int) -> UIImage {
+        var generator = SystemRandomNumberGenerator()
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let index = (y * width + x) * 4
+                let grain = Int.random(in: -12...12, using: &generator)
+                pixels[index] = UInt8(clamping: x * 255 / width + grain)
+                pixels[index + 1] = UInt8(clamping: y * 255 / height + grain)
+                pixels[index + 2] = UInt8(clamping: 128 + grain)
+            }
+        }
+        let context = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        )!
+        return UIImage(cgImage: context.makeImage()!)
     }
 
     private func jpegData(of image: UIImage, exifOrientation: Int) throws -> Data {

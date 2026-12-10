@@ -99,7 +99,7 @@ Notes:
 
 ## Screenshots
 
-`BuggerScreenCapture` captures the app's screen as a JPEG attachment. Capture before presenting `BuggerScreen`, so the image shows the app and not Bugger, then pass it in:
+`BuggerScreenCapture` captures the app's screen as an image attachment. Capture before presenting `BuggerScreen`, so the image shows the app and not Bugger, then pass it in:
 
 ```swift
 let screenshot = BuggerScreenCapture.capture()
@@ -107,7 +107,7 @@ let screenshot = BuggerScreenCapture.capture()
 BuggerScreen(bugger: bugger, screenshots: [screenshot].compactMap { $0 })
 ```
 
-The reporter sees the screenshot in the report and can annotate or remove it. With `allowsPhotoLibrary: true` (the default), an "Add" tile also lets them attach screenshots from the photo library, which Bugger re-encodes as JPEG. With `false`, only the screenshots you pass in are shown.
+The reporter sees the screenshot in the report and can annotate or remove it. With `allowsPhotoLibrary: true` (the default), an "Add" tile also lets them attach screenshots from the photo library, which Bugger shrinks and encodes the same way as a capture. With `false`, only the screenshots you pass in are shown.
 
 `BuggerScreen` reads its arguments once, when it first appears. A parent view re-rendering doesn't reset what the reporter typed, attached or removed.
 
@@ -123,7 +123,12 @@ Black out sensitive views, such as account numbers or messages, with `.buggerRed
 
 In an app with more than one scene, pass the scene to capture, for example `BuggerScreenCapture.capture(scene: view.window?.windowScene)`. Otherwise Bugger picks the foreground scene that holds the key window.
 
-The image is a JPEG at the screen's full resolution and quality 0.85, so text stays readable. On screens with photos or artwork the upload is much smaller than a PNG; on plain UI it saves less. Annotated screenshots are saved the same way.
+So reports upload quickly from a phone, screenshots are kept small:
+
+- At most 2 pixels per point. A capture on a 3x iPhone is made at 2x, which keeps text sharp at under half the pixels.
+- Bugger encodes each screenshot as both PNG and JPEG (quality 0.85) and sends the smaller, with the matching type and file extension (`screenshot.png` or `screenshot.jpg`). Plain UI usually stays a lossless PNG; screens full of photos or artwork usually go as JPEG.
+
+Annotated screenshots and screenshots from the photo library are handled the same way. Your server should accept both `image/png` and `image/jpeg`.
 
 ## Speech Input
 

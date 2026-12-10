@@ -147,23 +147,23 @@ final class BuggerScreenshotCarouselViewModel: BuggerReportProviding, Screenshot
     @MainActor
     @discardableResult
     func replaceAnnotatedImage(for id: UUID, with image: UIImage) -> Bool {
-        guard let index = items.firstIndex(where: { $0.id == id }) else {
+        guard
+            let index = items.firstIndex(where: { $0.id == id }),
+            let encoded = BuggerImageEncoding.smallestEncoding(of: BuggerImageEncoding.prepared(image))
+        else {
             return false
         }
-        let jpegData = BuggerImageEncoding.jpegData(from: image)
 
         let current = items[index]
-        let updatedAttachment = BugReportAttachment(
+        let updatedAttachment = encoded.attachment(
             id: current.attachment.id,
-            data: jpegData,
-            mimeType: BuggerImageEncoding.mimeType,
-            filename: Self.annotatedFilename(from: current.attachment.filename)
+            filenameStem: Self.annotatedFilenameStem(from: current.attachment.filename)
         )
         hasChanges = true
         items[index] = BuggerScreenshotItem(
             id: current.id,
             attachment: updatedAttachment,
-            thumbnail: Self.makeThumbnail(from: jpegData)
+            thumbnail: Self.makeThumbnail(from: encoded.data)
         )
         return true
     }
@@ -210,12 +210,12 @@ final class BuggerScreenshotCarouselViewModel: BuggerReportProviding, Screenshot
         return UIImage(cgImage: cgImage)
     }
 
-    private static func annotatedFilename(from originalFilename: String?) -> String {
+    private static func annotatedFilenameStem(from originalFilename: String?) -> String {
         guard
             let originalFilename,
             !originalFilename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else {
-            return "attachment-annotated.\(BuggerImageEncoding.fileExtension)"
+            return "attachment-annotated"
         }
 
         let trimmed = originalFilename.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -225,7 +225,7 @@ final class BuggerScreenshotCarouselViewModel: BuggerReportProviding, Screenshot
         } else {
             stem = trimmed
         }
-        return "\(stem)-annotated.\(BuggerImageEncoding.fileExtension)"
+        return "\(stem)-annotated"
     }
 }
 
@@ -287,6 +287,9 @@ extension BuggerScreenshotSource {
             mode: .photoLibrary(matching: .screenshots, library: .shared()),
             addTitle: "Add",
             loadFromPicker: { items in
+                // Picked screenshots are usually from this device: shrink them to 2x like a capture.
+                let screenScale = await MainActor.run { BuggerScreenCapture.currentDisplayScale() }
+                let factor = BuggerImageEncoding.downscaleFactor(forScreenScale: screenScale)
                 var attachments: [BugReportAttachment] = []
                 for item in items {
                     if let itemData = try? await item.loadTransferable(type: Data.self) {
@@ -296,7 +299,8 @@ extension BuggerScreenshotSource {
                             BuggerImageEncoding.pickedAttachment(
                                 data: itemData,
                                 mimeType: contentType?.preferredMIMEType,
-                                fileExtension: contentType?.preferredFilenameExtension
+                                fileExtension: contentType?.preferredFilenameExtension,
+                                scaledBy: factor
                             )
                         }
                         attachments.append(attachment)
