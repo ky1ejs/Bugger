@@ -1,5 +1,7 @@
 import XCTest
+import ImageIO
 import UIKit
+import UniformTypeIdentifiers
 @testable import Bugger
 
 final class BuggerImageEncodingTests: XCTestCase {
@@ -12,6 +14,21 @@ final class BuggerImageEncodingTests: XCTestCase {
         let decoded = try XCTUnwrap(UIImage(data: data)?.cgImage)
         XCTAssertEqual(decoded.width, 300)
         XCTAssertEqual(decoded.height, 600)
+    }
+
+    func testRotatedImageIsEncodedUpright() throws {
+        // 40x80 pixels stored sideways, with EXIF orientation 6: displayed as 80x40.
+        let stored = makeImage(size: CGSize(width: 40, height: 80), scale: 1, color: .green)
+        let rotatedJPEG = try jpegData(of: stored, exifOrientation: 6)
+        let image = try XCTUnwrap(UIImage(data: rotatedJPEG))
+        XCTAssertEqual(image.imageOrientation, .right)
+
+        let data = BuggerImageEncoding.jpegData(from: image)
+
+        let decoded = try XCTUnwrap(UIImage(data: data))
+        XCTAssertEqual(decoded.imageOrientation, .up)
+        XCTAssertEqual(decoded.cgImage?.width, 80)
+        XCTAssertEqual(decoded.cgImage?.height, 40)
     }
 
     func testTransparentAreasBecomeTheBackground() throws {
@@ -37,6 +54,16 @@ final class BuggerImageEncodingTests: XCTestCase {
         XCTAssertEqual(decoded.height, 80)
     }
 
+    func testPickedJPEGIsKeptAsItIs() throws {
+        let jpeg = try jpegData(of: makeImage(size: CGSize(width: 40, height: 80), scale: 1, color: .blue), exifOrientation: 1)
+
+        let attachment = BuggerImageEncoding.pickedAttachment(data: jpeg, mimeType: "image/jpeg", fileExtension: "jpeg")
+
+        XCTAssertEqual(attachment.data, jpeg)
+        XCTAssertEqual(attachment.mimeType, "image/jpeg")
+        XCTAssertEqual(attachment.filename, "attachment.jpg")
+    }
+
     func testPickedDataThatIsNotAnImageIsKept() {
         let data = Data("not-an-image".utf8)
 
@@ -57,6 +84,18 @@ final class BuggerImageEncodingTests: XCTestCase {
             color.setFill()
             context.fill(CGRect(origin: .zero, size: size))
         }
+    }
+
+    private func jpegData(of image: UIImage, exifOrientation: Int) throws -> Data {
+        let cgImage = try XCTUnwrap(image.cgImage)
+        let output = NSMutableData()
+        let destination = try XCTUnwrap(
+            CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil)
+        )
+        let properties = [kCGImagePropertyOrientation: exifOrientation] as CFDictionary
+        CGImageDestinationAddImage(destination, cgImage, properties)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return output as Data
     }
 
     private func centerPixel(of data: Data) throws -> (red: UInt8, green: UInt8, blue: UInt8) {

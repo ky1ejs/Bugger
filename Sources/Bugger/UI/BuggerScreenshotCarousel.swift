@@ -291,13 +291,15 @@ extension BuggerScreenshotSource {
                 for item in items {
                     if let itemData = try? await item.loadTransferable(type: Data.self) {
                         let contentType = item.supportedContentTypes.first
-                        attachments.append(
+                        // Frees each decoded image before the next, when several are picked.
+                        let attachment = autoreleasepool {
                             BuggerImageEncoding.pickedAttachment(
                                 data: itemData,
                                 mimeType: contentType?.preferredMIMEType,
                                 fileExtension: contentType?.preferredFilenameExtension
                             )
-                        )
+                        }
+                        attachments.append(attachment)
                     }
                 }
                 return attachments

@@ -93,10 +93,7 @@ public enum BuggerScreenCapture {
         guard !visibleWindows.isEmpty, bounds.width > 0, bounds.height > 0 else { return nil }
 
         let redactedRects = redactedRects(in: visibleWindows)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = scale > 0 ? scale : 1
-        format.opaque = true
-        let renderer = UIGraphicsImageRenderer(bounds: bounds, format: format)
+        let renderer = UIGraphicsImageRenderer(bounds: bounds, format: BuggerImageEncoding.rendererFormat(scale: scale))
         let data = renderer.jpegData(withCompressionQuality: BuggerImageEncoding.jpegCompressionQuality) { context in
             UIColor.systemBackground.setFill()
             context.fill(bounds)

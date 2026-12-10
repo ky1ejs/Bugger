@@ -123,7 +123,7 @@ Black out sensitive views, such as account numbers or messages, with `.buggerRed
 
 In an app with more than one scene, pass the scene to capture, for example `BuggerScreenCapture.capture(scene: view.window?.windowScene)`. Otherwise Bugger picks the foreground scene that holds the key window.
 
-The image is a JPEG at the screen's full resolution and quality 0.85, so text stays readable and the upload is much smaller than a PNG, most of all on screens with photos or artwork. Annotated screenshots are saved the same way.
+The image is a JPEG at the screen's full resolution and quality 0.85, so text stays readable. On screens with photos or artwork the upload is much smaller than a PNG; on plain UI it saves less. Annotated screenshots are saved the same way.
 
 ## Speech Input
 
