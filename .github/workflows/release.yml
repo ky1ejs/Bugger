@@ -53,6 +53,7 @@ jobs:
       (github.event_name != 'pull_request_target' ||
         (github.event.pull_request.head.ref == 'release/next' &&
          github.event.pull_request.head.repo.full_name == github.repository &&
+         github.event.pull_request.base.ref == github.event.repository.default_branch &&
          (github.event.label.name == 'release-stable' || github.event.label.name == 'release-prerelease')))
     runs-on: ubuntu-latest
     # Runs queue rather than overlap, so two never push the release branch at once.
@@ -71,7 +72,9 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          # On a push, the commit this run is for, so a release merged meanwhile is left to its own run.
+          # Otherwise, main as it is now.
+          ref: ${{ github.event_name == 'push' && github.sha || github.event.repository.default_branch }}
           fetch-depth: 0
       - name: Work out the next version
         id: plan

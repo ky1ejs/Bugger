@@ -261,6 +261,7 @@ async function openReleasePR({ github, context }) {
     repo: context.repo.repo,
     state: "open",
     head: `${context.repo.owner}:${RELEASE_BRANCH}`,
+    base: context.payload.repository.default_branch,
   });
   return data[0] ?? null;
 }
@@ -460,7 +461,11 @@ async function approveReleasePR({ github, context, core }, { approver, pullNumbe
   let pull;
   for (let attempt = 1; ; attempt++) {
     ({ data: pull } = await github.rest.pulls.get({ ...context.repo, pull_number: pullNumber }));
-    if (pull.head.ref !== RELEASE_BRANCH || pull.head.repo.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
+    if (
+      pull.head.ref !== RELEASE_BRANCH ||
+      pull.head.repo.full_name !== `${context.repo.owner}/${context.repo.repo}` ||
+      pull.base.ref !== context.payload.repository.default_branch
+    ) {
       throw new Error(`#${pullNumber} isn't the release PR.`);
     }
     if (pull.head.sha === sha) break;

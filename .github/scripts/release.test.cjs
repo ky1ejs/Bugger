@@ -159,7 +159,7 @@ function stubGitHub(pullsBySha = {}, openPulls = []) {
         createComment: async (args) => calls.push(["createComment", args.issue_number]),
       },
       pulls: {
-        list: async () => ({ data: openPulls }),
+        list: async (args) => (assert.equal(args.base, "main"), { data: openPulls }),
         create: async (args) => (calls.push(["createPull", args.title]), { data: { number: 99, labels: [], html_url: "https://example.com/pull/99" } }),
         update: async (args) => (calls.push(["updatePull", args.pull_number, args.title ?? args.state]), { data: { number: args.pull_number, labels: [], html_url: "https://example.com/pull" } }),
       },
@@ -317,7 +317,7 @@ test("the app approves only the commit the run pushed, once", async () => {
   const reviews = [];
   const created = [];
   const warnings = [];
-  const pull = { head: { ref: "release/next", sha: "abc", repo: { full_name: "ky1ejs/Bugger" } } };
+  const pull = { base: { ref: "main" }, head: { ref: "release/next", sha: "abc", repo: { full_name: "ky1ejs/Bugger" } } };
   const github = { paginate: async () => reviews, rest: { pulls: { get: async () => ({ data: pull }) } } };
   // Only the approver, with the app's token, may write.
   const approver = { rest: { pulls: { createReview: async (args) => created.push([args.pull_number, args.commit_id, args.event]) } } };
@@ -343,6 +343,9 @@ test("the app approves only the commit the run pushed, once", async () => {
   assert.equal(created.length, 2);
   assert.match(warnings[0], /not ghi/);
 
+  pull.base.ref = "other";
+  await assert.rejects(approve("def"), /isn't the release PR/);
+  pull.base.ref = "main";
   pull.head.ref = "feature";
   await assert.rejects(approve("def"), /isn't the release PR/);
 });
