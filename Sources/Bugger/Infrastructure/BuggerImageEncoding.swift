@@ -4,11 +4,21 @@ import UIKit
 ///
 /// - Screenshots are capped at 2 pixels per point. A 3x screenshot has more than twice the pixels of a
 ///   2x one, and 2x keeps UI text sharp.
-/// - Each screenshot is encoded as both PNG and JPEG, and the smaller is sent. Sharp-edged content
-///   can come out smaller as PNG; photos and artwork, where PNG runs to several megabytes, as JPEG.
+/// - Each screenshot is encoded as both PNG and JPEG. PNG is sent unless the JPEG is at least a
+///   quarter smaller: lossless PNG keeps UI text and annotation strokes sharp, and photos and
+///   artwork, where PNG runs to several megabytes, go as JPEG.
 enum BuggerImageEncoding {
     static let maxScale: CGFloat = 2
     static let jpegCompressionQuality: CGFloat = 0.85
+    /// The JPEG is sent only when it is smaller than this fraction of the PNG.
+    static let jpegMaxSizeRelativeToPNG = 0.75
+
+    /// The screen Bugger runs on, for telling whether a picked screenshot was taken on it.
+    struct Screen: Equatable, Sendable {
+        /// The size of a screenshot of this screen, in pixels, in either orientation.
+        let pixelSize: CGSize
+        let scale: CGFloat
+    }
 
     /// Encoded image bytes with their type.
     struct Encoded: Equatable {
@@ -53,15 +63,25 @@ enum BuggerImageEncoding {
         min(scale > 0 ? scale : 1, maxScale)
     }
 
-    /// `image` encoded as PNG and as JPEG, whichever is smaller. `original` is a third candidate,
-    /// for bytes the image was decoded from, so an image that is already small isn't made bigger.
-    static func smallestEncoding(of image: UIImage, original: Encoded? = nil) -> Encoded? {
-        let candidates = [
-            original,
-            image.pngData().map { Encoded(data: $0, format: .png) },
-            image.jpegData(compressionQuality: jpegCompressionQuality).map { Encoded(data: $0, format: .jpeg) },
-        ].compactMap { $0 }
-        return candidates.min { $0.data.count < $1.data.count }
+    /// `image` encoded as PNG and as JPEG, as `preferred(png:jpeg:)` picks. `original`, the bytes
+    /// the image was decoded from, is sent instead when it is no bigger: it is already at the
+    /// reporter's quality, and so an image that is already small isn't made bigger.
+    static func preferredEncoding(of image: UIImage, original: Encoded? = nil) -> Encoded? {
+        let chosen = preferred(
+            png: image.pngData().map { Encoded(data: $0, format: .png) },
+            jpeg: image.jpegData(compressionQuality: jpegCompressionQuality).map { Encoded(data: $0, format: .jpeg) }
+        )
+        guard let original else { return chosen }
+        guard let chosen else { return original }
+        return original.data.count <= chosen.data.count ? original : chosen
+    }
+
+    /// The PNG, unless the JPEG is clearly smaller. A near tie keeps lossless PNG, so plain UI
+    /// doesn't trade sharp text for a few kilobytes, or flip format between captures.
+    static func preferred(png: Encoded?, jpeg: Encoded?) -> Encoded? {
+        guard let png else { return jpeg }
+        guard let jpeg else { return png }
+        return Double(jpeg.data.count) < Double(png.data.count) * jpegMaxSizeRelativeToPNG ? jpeg : png
     }
 
     /// `image` upright, opaque, and resized by `factor` (at most 1), ready to encode.
@@ -88,36 +108,47 @@ enum BuggerImageEncoding {
         }
     }
 
-    /// A screenshot picked from the photo library, resized by `factor` and sent as whichever is
-    /// smallest: PNG, JPEG, or the picked bytes when they are already PNG or JPEG at that size.
+    /// A screenshot picked from the photo library, encoded like a capture.
+    ///
+    /// It is shrunk to 2x only when it is the size of a screenshot of `screen` and that screen is
+    /// above 2x: the scale a picked image was taken at is otherwise unknown, and an iPad or 2x
+    /// screenshot synced from another device must not be shrunk again. The picked bytes are sent
+    /// when they are upright PNG or JPEG, no bigger than a new encoding, and not resized.
     /// Data that UIKit can't decode as an image is kept as it is, with the type the picker reported.
     static func pickedAttachment(
         data: Data,
         mimeType: String?,
         fileExtension: String?,
-        scaledBy factor: CGFloat = 1
+        screen: Screen? = nil
     ) -> BugReportAttachment {
-        guard
-            let image = UIImage(data: data),
-            image.size.width > 0,
-            image.size.height > 0,
-            let encoded = smallestEncoding(
-                of: prepared(image, scaledBy: factor),
-                original: factor >= 1 ? recognizedFormat(of: data).map { Encoded(data: data, format: $0) } : nil
-            )
-        else {
-            return BugReportAttachment(
-                data: data,
-                mimeType: mimeType ?? "application/octet-stream",
-                filename: fileExtension.map { "attachment.\($0)" }
-            )
+        let keptAsPicked = BugReportAttachment(
+            data: data,
+            mimeType: mimeType ?? "application/octet-stream",
+            filename: fileExtension.map { "attachment.\($0)" }
+        )
+        guard let image = UIImage(data: data), image.size.width > 0, image.size.height > 0 else {
+            return keptAsPicked
         }
-        return encoded.attachment(filenameStem: "attachment")
+        let pixelSize = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+        let factor = downscaleFactor(forPixelSize: pixelSize, on: screen)
+        // Bytes with an orientation tag are stored sideways; a server that ignores the tag shows them rotated.
+        let original = factor == 1 && image.imageOrientation == .up
+            ? recognizedFormat(of: data).map { Encoded(data: data, format: $0) }
+            : nil
+        return preferredEncoding(of: prepared(image, scaledBy: factor), original: original)?
+            .attachment(filenameStem: "attachment") ?? keptAsPicked
     }
 
-    /// How much to shrink a screenshot taken on a screen with `screenScale`, so it ends up at `maxScale`.
-    static func downscaleFactor(forScreenScale screenScale: CGFloat) -> CGFloat {
-        screenScale > maxScale ? maxScale / screenScale : 1
+    /// How much to shrink a picked image of `pixelSize` so it ends up at `maxScale`: only when it is
+    /// the size of a screenshot of `screen`, in either orientation, and that screen is above `maxScale`.
+    static func downscaleFactor(forPixelSize pixelSize: CGSize, on screen: Screen?) -> CGFloat {
+        guard let screen, screen.scale > maxScale else { return 1 }
+        func matches(_ width: CGFloat, _ height: CGFloat) -> Bool {
+            abs(pixelSize.width - width) < 1 && abs(pixelSize.height - height) < 1
+        }
+        let isScreenshotOfScreen = matches(screen.pixelSize.width, screen.pixelSize.height)
+            || matches(screen.pixelSize.height, screen.pixelSize.width)
+        return isScreenshotOfScreen ? maxScale / screen.scale : 1
     }
 
     /// PNG or JPEG, judged by the first bytes, whatever type the data was labelled with.

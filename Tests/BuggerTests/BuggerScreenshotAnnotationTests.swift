@@ -36,7 +36,7 @@ final class BuggerScreenshotAnnotationTests: XCTestCase {
         XCTAssertFalse(item.isAnnotatable)
     }
 
-    func testReplacingAnnotatedImagePreservesCountAndAttachmentID() {
+    func testReplacingAnnotatedImagePreservesCountAndAttachmentID() async {
         let originalAttachmentID = UUID()
         let originalAttachment = BugReportAttachment(
             id: originalAttachmentID,
@@ -49,13 +49,13 @@ final class BuggerScreenshotAnnotationTests: XCTestCase {
         viewModel.add([originalAttachment])
         let itemID = tryUnwrap(viewModel.items.first?.id)
 
-        let replaced = viewModel.replaceAnnotatedImage(for: itemID, with: makeImage(color: .systemRed))
+        let replaced = await viewModel.replaceAnnotatedImage(for: itemID, with: makeImage(color: .systemRed))
         XCTAssertTrue(replaced)
         XCTAssertEqual(viewModel.items.count, 1)
         XCTAssertEqual(viewModel.items[0].attachment.id, originalAttachmentID)
     }
 
-    func testReplacingAnnotatedImageNamesTheFileForItsFormat() throws {
+    func testReplacingAnnotatedImageNamesTheFileForItsFormat() async throws {
         let originalAttachment = BugReportAttachment(
             data: makeImageData(color: .systemBlue),
             mimeType: "image/png",
@@ -66,7 +66,7 @@ final class BuggerScreenshotAnnotationTests: XCTestCase {
         viewModel.add([originalAttachment])
         let itemID = tryUnwrap(viewModel.items.first?.id)
 
-        let replaced = viewModel.replaceAnnotatedImage(for: itemID, with: makeImage(color: .systemRed))
+        let replaced = await viewModel.replaceAnnotatedImage(for: itemID, with: makeImage(color: .systemRed))
         XCTAssertTrue(replaced)
         let attachment = viewModel.items[0].attachment
         let format = try XCTUnwrap(BuggerImageEncoding.recognizedFormat(of: attachment.data))

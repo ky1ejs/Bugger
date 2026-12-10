@@ -8,7 +8,7 @@ final class BuggerImageEncodingTests: XCTestCase {
     func testSharpEdgedImageIsSentAsPNG() throws {
         let image = makeStripedImage(width: 400, height: 400)
 
-        let encoded = try XCTUnwrap(BuggerImageEncoding.smallestEncoding(of: image))
+        let encoded = try XCTUnwrap(BuggerImageEncoding.preferredEncoding(of: image))
 
         XCTAssertEqual(encoded.format, .png)
         XCTAssertEqual(BuggerImageEncoding.recognizedFormat(of: encoded.data), .png)
@@ -19,7 +19,7 @@ final class BuggerImageEncodingTests: XCTestCase {
     func testPhotoLikeImageIsSentAsJPEG() throws {
         let image = makePhotoLikeImage(width: 300, height: 300)
 
-        let encoded = try XCTUnwrap(BuggerImageEncoding.smallestEncoding(of: image))
+        let encoded = try XCTUnwrap(BuggerImageEncoding.preferredEncoding(of: image))
 
         XCTAssertEqual(encoded.format, .jpeg)
         XCTAssertEqual(BuggerImageEncoding.recognizedFormat(of: encoded.data), .jpeg)
@@ -58,9 +58,37 @@ final class BuggerImageEncodingTests: XCTestCase {
         XCTAssertEqual(BuggerImageEncoding.cappedScale(3), 2)
         XCTAssertEqual(BuggerImageEncoding.cappedScale(2), 2)
         XCTAssertEqual(BuggerImageEncoding.cappedScale(1), 1)
-        XCTAssertEqual(BuggerImageEncoding.downscaleFactor(forScreenScale: 3), 2.0 / 3.0, accuracy: 0.0001)
-        XCTAssertEqual(BuggerImageEncoding.downscaleFactor(forScreenScale: 2), 1)
-        XCTAssertEqual(BuggerImageEncoding.downscaleFactor(forScreenScale: 1), 1)
+    }
+
+    func testJPEGIsSentOnlyWhenClearlySmaller() {
+        let png = BuggerImageEncoding.Encoded(data: Data(count: 1000), format: .png)
+        let nearTie = BuggerImageEncoding.Encoded(data: Data(count: 800), format: .jpeg)
+        let clearlySmaller = BuggerImageEncoding.Encoded(data: Data(count: 700), format: .jpeg)
+
+        XCTAssertEqual(BuggerImageEncoding.preferred(png: png, jpeg: nearTie), png)
+        XCTAssertEqual(BuggerImageEncoding.preferred(png: png, jpeg: clearlySmaller), clearlySmaller)
+        XCTAssertEqual(BuggerImageEncoding.preferred(png: nil, jpeg: nearTie), nearTie)
+        XCTAssertEqual(BuggerImageEncoding.preferred(png: png, jpeg: nil), png)
+    }
+
+    func testPickIsShrunkOnlyWhenItIsAScreenshotOfThisScreen() {
+        let iPhone3x = BuggerImageEncoding.Screen(pixelSize: CGSize(width: 1179, height: 2556), scale: 3)
+        let iPad2x = BuggerImageEncoding.Screen(pixelSize: CGSize(width: 2064, height: 2752), scale: 2)
+
+        XCTAssertEqual(
+            BuggerImageEncoding.downscaleFactor(forPixelSize: CGSize(width: 1179, height: 2556), on: iPhone3x),
+            2.0 / 3.0,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            BuggerImageEncoding.downscaleFactor(forPixelSize: CGSize(width: 2556, height: 1179), on: iPhone3x),
+            2.0 / 3.0,
+            accuracy: 0.0001
+        )
+        // An iPad screenshot synced to a 3x iPhone, and any pick on a 2x screen, keep their size.
+        XCTAssertEqual(BuggerImageEncoding.downscaleFactor(forPixelSize: CGSize(width: 2064, height: 2752), on: iPhone3x), 1)
+        XCTAssertEqual(BuggerImageEncoding.downscaleFactor(forPixelSize: CGSize(width: 2064, height: 2752), on: iPad2x), 1)
+        XCTAssertEqual(BuggerImageEncoding.downscaleFactor(forPixelSize: CGSize(width: 1179, height: 2556), on: nil), 1)
     }
 
     func testPickedScreenshotIsShrunkToTwoX() throws {
@@ -70,7 +98,7 @@ final class BuggerImageEncodingTests: XCTestCase {
             data: png,
             mimeType: "image/png",
             fileExtension: "png",
-            scaledBy: BuggerImageEncoding.downscaleFactor(forScreenScale: 3)
+            screen: BuggerImageEncoding.Screen(pixelSize: CGSize(width: 600, height: 300), scale: 3)
         )
 
         let decoded = try XCTUnwrap(UIImage(data: attachment.data)?.cgImage)
@@ -78,6 +106,35 @@ final class BuggerImageEncodingTests: XCTestCase {
         XCTAssertEqual(decoded.height, 400)
         let format = try XCTUnwrap(BuggerImageEncoding.recognizedFormat(of: attachment.data))
         XCTAssertEqual(attachment.filename, format == .png ? "attachment.png" : "attachment.jpg")
+    }
+
+    func testPickFromAnotherScreenKeepsItsSize() throws {
+        let png = try XCTUnwrap(makeImage(size: CGSize(width: 300, height: 600), scale: 1, color: .blue).pngData())
+
+        let attachment = BuggerImageEncoding.pickedAttachment(
+            data: png,
+            mimeType: "image/png",
+            fileExtension: "png",
+            screen: BuggerImageEncoding.Screen(pixelSize: CGSize(width: 1179, height: 2556), scale: 3)
+        )
+
+        let decoded = try XCTUnwrap(UIImage(data: attachment.data)?.cgImage)
+        XCTAssertEqual(decoded.width, 300)
+        XCTAssertEqual(decoded.height, 600)
+    }
+
+    func testRotatedPickIsSentUpright() throws {
+        // 40x80 pixels stored sideways, with EXIF orientation 6: displayed as 80x40.
+        let stored = makeImage(size: CGSize(width: 40, height: 80), scale: 1, color: .green)
+        let rotatedJPEG = try jpegData(of: stored, exifOrientation: 6)
+
+        let attachment = BuggerImageEncoding.pickedAttachment(data: rotatedJPEG, mimeType: "image/jpeg", fileExtension: "jpg")
+
+        XCTAssertNotEqual(attachment.data, rotatedJPEG)
+        let sent = try XCTUnwrap(UIImage(data: attachment.data))
+        XCTAssertEqual(sent.imageOrientation, .up)
+        XCTAssertEqual(sent.cgImage?.width, 80)
+        XCTAssertEqual(sent.cgImage?.height, 40)
     }
 
     func testPickIsNeverMadeBigger() throws {
@@ -131,7 +188,7 @@ final class BuggerImageEncodingTests: XCTestCase {
 
     /// A smooth gradient with grain, which compresses like a photo: badly as PNG, well as JPEG.
     private func makePhotoLikeImage(width: Int, height: Int) -> UIImage {
-        var generator = SystemRandomNumberGenerator()
+        var generator = SeededGenerator(seed: 42)
         var pixels = [UInt8](repeating: 255, count: width * height * 4)
         for y in 0..<height {
             for x in 0..<width {
@@ -180,5 +237,22 @@ final class BuggerImageEncodingTests: XCTestCase {
         ))
         context.draw(image, in: CGRect(x: -image.width / 2, y: -image.height / 2, width: image.width, height: image.height))
         return (bytes[0], bytes[1], bytes[2])
+    }
+}
+
+/// SplitMix64, so the grain in test images is the same on every run.
+private struct SeededGenerator: RandomNumberGenerator {
+    private var state: UInt64
+
+    init(seed: UInt64) {
+        state = seed
+    }
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
     }
 }

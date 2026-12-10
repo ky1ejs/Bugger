@@ -37,7 +37,7 @@ struct BuggerScreenshotCarousel: View {
                     annotationTarget = nil
                 },
                 onApply: { image in
-                    _ = viewModel.replaceAnnotatedImage(for: target.id, with: image)
+                    Task { await viewModel.replaceAnnotatedImage(for: target.id, with: image) }
                     annotationTarget = nil
                 }
             )
@@ -144,18 +144,23 @@ final class BuggerScreenshotCarouselViewModel: BuggerReportProviding, Screenshot
         }
     }
 
+    /// Replaces a screenshot with its annotated version. The image is encoded off the main actor,
+    /// as encoding a full-size screenshot twice can take long enough to stall the UI.
     @MainActor
     @discardableResult
-    func replaceAnnotatedImage(for id: UUID, with image: UIImage) -> Bool {
-        guard
-            let index = items.firstIndex(where: { $0.id == id }),
-            let encoded = BuggerImageEncoding.smallestEncoding(of: BuggerImageEncoding.prepared(image))
-        else {
+    func replaceAnnotatedImage(for id: UUID, with image: UIImage) async -> Bool {
+        let result = await Task.detached(priority: .userInitiated) {
+            BuggerImageEncoding.preferredEncoding(of: BuggerImageEncoding.prepared(image)).map {
+                (encoded: $0, thumbnail: Self.makeThumbnail(from: $0.data))
+            }
+        }.value
+        // The screenshot may have been removed while it was encoding.
+        guard let result, let index = items.firstIndex(where: { $0.id == id }) else {
             return false
         }
 
         let current = items[index]
-        let updatedAttachment = encoded.attachment(
+        let updatedAttachment = result.encoded.attachment(
             id: current.attachment.id,
             filenameStem: Self.annotatedFilenameStem(from: current.attachment.filename)
         )
@@ -163,7 +168,7 @@ final class BuggerScreenshotCarouselViewModel: BuggerReportProviding, Screenshot
         items[index] = BuggerScreenshotItem(
             id: current.id,
             attachment: updatedAttachment,
-            thumbnail: Self.makeThumbnail(from: encoded.data)
+            thumbnail: result.thumbnail
         )
         return true
     }
@@ -193,7 +198,7 @@ final class BuggerScreenshotCarouselViewModel: BuggerReportProviding, Screenshot
         )
     }
 
-    private static func makeThumbnail(from data: Data, maxPixelSize: CGFloat = 320) -> UIImage? {
+    private nonisolated static func makeThumbnail(from data: Data, maxPixelSize: CGFloat = 320) -> UIImage? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -287,9 +292,8 @@ extension BuggerScreenshotSource {
             mode: .photoLibrary(matching: .screenshots, library: .shared()),
             addTitle: "Add",
             loadFromPicker: { items in
-                // Picked screenshots are usually from this device: shrink them to 2x like a capture.
-                let screenScale = await MainActor.run { BuggerScreenCapture.currentDisplayScale() }
-                let factor = BuggerImageEncoding.downscaleFactor(forScreenScale: screenScale)
+                // Screenshots taken on this device are shrunk to 2x like a capture.
+                let screen = await MainActor.run { BuggerScreenCapture.currentScreen() }
                 var attachments: [BugReportAttachment] = []
                 for item in items {
                     if let itemData = try? await item.loadTransferable(type: Data.self) {
@@ -300,7 +304,7 @@ extension BuggerScreenshotSource {
                                 data: itemData,
                                 mimeType: contentType?.preferredMIMEType,
                                 fileExtension: contentType?.preferredFilenameExtension,
-                                scaledBy: factor
+                                screen: screen
                             )
                         }
                         attachments.append(attachment)

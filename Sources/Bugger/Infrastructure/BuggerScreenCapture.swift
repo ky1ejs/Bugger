@@ -1,8 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// Captures what the app is showing, as an image attachment for a bug report: PNG or JPEG,
-/// whichever is smaller, at up to 2 pixels per point.
+/// Captures what the app is showing, as an image attachment for a bug report: PNG, or JPEG when
+/// that is at least a quarter smaller, at up to 2 pixels per point.
 ///
 /// Capture before presenting `BuggerScreen`, then pass the result in, so the
 /// screenshot shows the app and not Bugger:
@@ -32,7 +32,8 @@ public enum BuggerScreenCapture {
     ///     `view.window?.windowScene`. Defaults to the foreground scene holding the key window.
     ///   - includingWindow: Decides which windows are drawn. Defaults to `isAppWindow(_:)`,
     ///     which leaves out the keyboard's system windows.
-    /// - Returns: A PNG or JPEG attachment, whichever is smaller, at the screen's scale capped at 2x;
+    /// - Returns: A PNG attachment, or JPEG when that is at least a quarter smaller, at the screen's
+    ///   scale capped at 2x;
     ///   or `nil` if there is no scene or nothing visible to capture.
     public static func capture(
         scene: UIWindowScene? = nil,
@@ -108,7 +109,7 @@ public enum BuggerScreenCapture {
                 context.fill(rect)
             }
         }
-        return BuggerImageEncoding.smallestEncoding(of: image)?.attachment(filenameStem: filenameStem)
+        return BuggerImageEncoding.preferredEncoding(of: image)?.attachment(filenameStem: filenameStem)
     }
 
     /// Frames of the redacted views that are on screen in `windows`, in scene coordinates.
@@ -144,9 +145,14 @@ public enum BuggerScreenCapture {
         return false
     }
 
-    /// The display scale of the scene Bugger would capture, or 2 if there is none.
-    static func currentDisplayScale() -> CGFloat {
-        defaultScene()?.traitCollection.displayScale ?? BuggerImageEncoding.maxScale
+    /// The screen of the scene Bugger would capture, or `nil` if there is none.
+    static func currentScreen() -> BuggerImageEncoding.Screen? {
+        guard let screen = defaultScene()?.screen else { return nil }
+        let size = screen.bounds.size
+        return BuggerImageEncoding.Screen(
+            pixelSize: CGSize(width: size.width * screen.scale, height: size.height * screen.scale),
+            scale: screen.scale
+        )
     }
 
     private static func defaultScene() -> UIWindowScene? {
