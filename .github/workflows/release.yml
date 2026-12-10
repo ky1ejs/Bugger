@@ -1,0 +1,102 @@
+name: Release
+
+# The README's install snippet pins the version to release. See RELEASING.md.
+# - Every merge to main opens or updates the release PR, which bumps that pin.
+# - Merging the release PR tags the new pin and publishes a GitHub release.
+
+on:
+  push:
+    branches: [ main ]
+  # Changing the release-stable or release-prerelease label on the release PR recomputes its version.
+  pull_request:
+    types: [ labeled, unlabeled ]
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: "Stable release or pre-release. auto continues the current line."
+        type: choice
+        options: [ auto, stable, prerelease ]
+        default: auto
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    # A queued run that a newer one replaces is fine: the newer run tags the commit that set the pin.
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Tag and publish the README's version if it is new
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const release = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/release.cjs`);
+            await release.publish({ github, context, core, exec });
+
+  release-pr:
+    needs: publish
+    # Runs after publish on a push, so a release just tagged isn't proposed again.
+    # On a label change, only for the release PR, which is never from a fork.
+    if: >-
+      !cancelled() && needs.publish.result != 'failure' &&
+      (github.event_name != 'pull_request' ||
+        (github.event.pull_request.head.ref == 'release/next' &&
+         github.event.pull_request.head.repo.full_name == github.repository &&
+         (github.event.label.name == 'release-stable' || github.event.label.name == 'release-prerelease')))
+    runs-on: ubuntu-latest
+    # Runs queue rather than overlap, so two never push the release branch at once.
+    concurrency:
+      group: release-pr
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+      - name: Work out the next version
+        id: plan
+        uses: actions/github-script@v8
+        env:
+          DISPATCHED_KIND: ${{ inputs.kind || 'auto' }}
+        with:
+          script: |
+            const release = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/release.cjs`);
+            const plan = await release.prepareReleasePR({ github, context, core, exec }, process.env.DISPATCHED_KIND);
+            if (plan) {
+              core.setOutput("plan", JSON.stringify(plan));
+              core.setOutput("version", plan.version);
+            }
+      - name: Push the release branch
+        if: steps.plan.outputs.version
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C release/next
+          git commit --all --message "Release ${VERSION}"
+          git push --force origin release/next
+      - name: Open or update the release PR
+        if: steps.plan.outputs.version
+        uses: actions/github-script@v8
+        env:
+          PLAN: ${{ steps.plan.outputs.plan }}
+        with:
+          script: |
+            const release = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/release.cjs`);
+            const url = await release.upsertReleasePR({ github, context }, JSON.parse(process.env.PLAN));
+            core.notice(`Release PR: ${url}`);
+

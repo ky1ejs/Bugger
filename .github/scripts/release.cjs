@@ -1,0 +1,427 @@
+// Release automation for Bugger, run by .github/workflows/release.yml through actions/github-script.
+//
+// The version pinned in the README's install snippet is the version to release:
+// - After each merge to main, `prepareReleasePR` opens or updates the release PR, which bumps that pin.
+// - When the release PR merges, `publish` sees an untagged pin, tags it and publishes a GitHub release.
+//
+// The pure functions at the top are tested by release.test.cjs (`node --test .github/scripts/release.test.cjs`).
+
+const fs = require("node:fs");
+
+const RELEASE_BRANCH = "release/next";
+const README_PATH = "README.md";
+const DEFAULT_PRERELEASE_ID = "beta";
+
+// Labels on merged PRs that raise the bump above patch. They match the categories in .github/release.yml.
+const MAJOR_LABELS = ["Semver-Major", "breaking-change"];
+const MINOR_LABELS = ["Semver-Minor", "enhancement"];
+// A merged PR with this label is left out of the release, as it is left out of the release notes.
+const IGNORE_LABEL = "ignore-for-release";
+// Labels on the release PR that choose a stable release or a pre-release.
+const STABLE_LABEL = "release-stable";
+const PRERELEASE_LABEL = "release-prerelease";
+
+const BUMP_RANK = { patch: 0, minor: 1, major: 2 };
+
+const VERSION_PATTERN = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+const README_PIN_PATTERN = /(\.package\(url: "https:\/\/github\.com\/ky1ejs\/Bugger", exact: ")([^"]+)("\))/;
+
+function parseVersion(text) {
+  const match = VERSION_PATTERN.exec(text);
+  if (!match) return null;
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] ? match[4].split(".") : [],
+  };
+}
+
+function formatVersion(version) {
+  const core = `${version.major}.${version.minor}.${version.patch}`;
+  return version.prerelease.length ? `${core}-${version.prerelease.join(".")}` : core;
+}
+
+function isNumericIdentifier(identifier) {
+  return /^\d+$/.test(identifier);
+}
+
+// Semantic Versioning 2.0.0 precedence: negative when a < b.
+function compareVersions(a, b) {
+  for (const key of ["major", "minor", "patch"]) {
+    if (a[key] !== b[key]) return a[key] - b[key];
+  }
+  if (!a.prerelease.length || !b.prerelease.length) {
+    // A pre-release ranks below the same version without one.
+    return b.prerelease.length - a.prerelease.length;
+  }
+  const length = Math.min(a.prerelease.length, b.prerelease.length);
+  for (let i = 0; i < length; i++) {
+    const x = a.prerelease[i];
+    const y = b.prerelease[i];
+    if (x === y) continue;
+    const xNumeric = isNumericIdentifier(x);
+    const yNumeric = isNumericIdentifier(y);
+    if (xNumeric && yNumeric) return Number(x) - Number(y);
+    if (xNumeric) return -1;
+    if (yNumeric) return 1;
+    return x < y ? -1 : 1;
+  }
+  return a.prerelease.length - b.prerelease.length;
+}
+
+// The highest version among tags named v<semver>. Other tags are ignored.
+function latestTaggedVersion(tags, { stableOnly = false } = {}) {
+  let latest = null;
+  for (const tag of tags) {
+    if (!tag.startsWith("v")) continue;
+    const version = parseVersion(tag.slice(1));
+    if (!version) continue;
+    if (stableOnly && version.prerelease.length) continue;
+    if (!latest || compareVersions(version, latest) > 0) latest = version;
+  }
+  return latest;
+}
+
+function bumpForLabels(labels) {
+  if (labels.some((label) => MAJOR_LABELS.includes(label))) return "major";
+  if (labels.some((label) => MINOR_LABELS.includes(label))) return "minor";
+  return "patch";
+}
+
+function largestBump(bumps) {
+  return bumps.reduce((largest, bump) => (BUMP_RANK[bump] > BUMP_RANK[largest] ? bump : largest), "patch");
+}
+
+function incrementStable(version, bump) {
+  if (bump === "major") return { major: version.major + 1, minor: 0, patch: 0, prerelease: [] };
+  if (bump === "minor") return { major: version.major, minor: version.minor + 1, patch: 0, prerelease: [] };
+  return { major: version.major, minor: version.minor, patch: version.patch + 1, prerelease: [] };
+}
+
+// The bump a pre-release line already makes over the stable version before it:
+// 2.0.0-beta.1 is a major bump, 2.1.0-beta.1 a minor one, 2.1.1-beta.1 a patch.
+function bumpImpliedBy(version) {
+  if (version.patch !== 0) return "patch";
+  if (version.minor !== 0) return "minor";
+  return "major";
+}
+
+function firstPrerelease(core, identifier) {
+  return { ...core, prerelease: [identifier, "1"] };
+}
+
+function nextPrerelease(version) {
+  const prerelease = [...version.prerelease];
+  const last = prerelease.length - 1;
+  if (isNumericIdentifier(prerelease[last])) {
+    prerelease[last] = String(Number(prerelease[last]) + 1);
+  } else {
+    prerelease.push("1");
+  }
+  return { ...version, prerelease };
+}
+
+// The version after `latest`, given the largest bump among the merged PRs.
+// kind is "stable", "prerelease" or "auto"; auto stays on a pre-release line, and stays stable after a stable release.
+function nextVersion(latest, bump, kind = "auto") {
+  if (!latest.prerelease.length) {
+    const core = incrementStable(latest, bump);
+    return kind === "prerelease" ? firstPrerelease(core, DEFAULT_PRERELEASE_ID) : core;
+  }
+
+  const latestCore = { ...latest, prerelease: [] };
+  // A bump the pre-release line doesn't cover moves to a new version, as 2.1.0-beta.2 with a major change moves to 3.0.0.
+  const outgrown = BUMP_RANK[bump] > BUMP_RANK[bumpImpliedBy(latest)];
+  const core = outgrown ? incrementStable(latestCore, bump) : latestCore;
+
+  if (kind === "stable") return core;
+  if (outgrown) {
+    const identifier = isNumericIdentifier(latest.prerelease[0]) ? DEFAULT_PRERELEASE_ID : latest.prerelease[0];
+    return firstPrerelease(core, identifier);
+  }
+  return nextPrerelease(latest);
+}
+
+function kindForLabels(labels) {
+  const stable = labels.includes(STABLE_LABEL);
+  const prerelease = labels.includes(PRERELEASE_LABEL);
+  if (stable && prerelease) {
+    throw new Error(`The release PR has both ${STABLE_LABEL} and ${PRERELEASE_LABEL}. Remove one of them.`);
+  }
+  if (stable) return "stable";
+  if (prerelease) return "prerelease";
+  return "auto";
+}
+
+function readmePin(readme) {
+  const match = README_PIN_PATTERN.exec(readme);
+  if (!match) throw new Error(`${README_PATH} has no install snippet pinned with exact: "<version>".`);
+  return match[2];
+}
+
+function withReadmePin(readme, version) {
+  readmePin(readme);
+  return readme.replace(README_PIN_PATTERN, (_, start, __, end) => `${start}${version}${end}`);
+}
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// ---- GitHub side ----
+
+async function gitOutput(exec, args) {
+  const { stdout } = await exec.getExecOutput("git", args, { silent: true });
+  return stdout.trim();
+}
+
+async function gitTags(exec) {
+  const output = await gitOutput(exec, ["tag", "--list"]);
+  return output ? output.split("\n") : [];
+}
+
+function tagFor(version) {
+  return `v${formatVersion(version)}`;
+}
+
+// On a push to main: tags and publishes the version in the README's pin if it isn't tagged yet.
+async function publish({ github, context, core, exec }) {
+  const pinned = readmePin(fs.readFileSync(README_PATH, "utf8"));
+  const version = parseVersion(pinned);
+  if (!version) throw new Error(`The README pins "${pinned}", which isn't a semantic version.`);
+
+  const tag = tagFor(version);
+  const tags = await gitTags(exec);
+  if (tags.includes(tag)) {
+    core.info(`${tag} is already tagged. Nothing to publish.`);
+    return;
+  }
+
+  const latest = latestTaggedVersion(tags);
+  if (latest && compareVersions(version, latest) <= 0) {
+    throw new Error(`The README pins ${pinned}, which isn't above the latest tag ${tagFor(latest)}. Fix the pin.`);
+  }
+
+  // Tag the main commit that set the pin to this version, which is the release PR's merge commit.
+  // A later commit in the same push, or a queued run, doesn't end up in the release.
+  const pinPattern = `exact: "${escapeRegExp(pinned)}"`;
+  const sha =
+    (await gitOutput(exec, ["log", "-1", "--first-parent", "--format=%H", "-G", pinPattern, "HEAD", "--", README_PATH])) ||
+    context.sha;
+
+  const prerelease = version.prerelease.length > 0;
+  // A pre-release's notes cover what changed since the tag before it.
+  // A stable release's notes cover everything since the previous stable release, its pre-releases included.
+  const previous = latestTaggedVersion(tags, { stableOnly: !prerelease });
+
+  const { data: release } = await github.rest.repos.createRelease({
+    owner: context.repo.owner,
+    repo: context.repo.repo,
+    tag_name: tag,
+    target_commitish: sha,
+    name: formatVersion(version),
+    prerelease,
+    make_latest: prerelease ? "false" : "true",
+    generate_release_notes: true,
+    ...(previous ? { previous_tag_name: tagFor(previous) } : {}),
+  });
+  core.notice(`Published ${tag} at ${sha.slice(0, 7)}: ${release.html_url}`);
+}
+
+async function openReleasePR({ github, context }) {
+  const { data } = await github.rest.pulls.list({
+    owner: context.repo.owner,
+    repo: context.repo.repo,
+    state: "open",
+    head: `${context.repo.owner}:${RELEASE_BRANCH}`,
+  });
+  return data[0] ?? null;
+}
+
+// The PRs merged into main since `fromTag`, read from main's first-parent history.
+// A commit pushed to main without a PR counts as a patch.
+async function changesSince({ github, context, exec }, fromTag) {
+  const range = fromTag ? `${fromTag}..HEAD` : "HEAD";
+  const output = await gitOutput(exec, ["rev-list", "--first-parent", range]);
+  const shas = output ? output.split("\n") : [];
+
+  const pulls = new Map();
+  const directCommits = [];
+  for (const sha of shas) {
+    const { data } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
+      owner: context.repo.owner,
+      repo: context.repo.repo,
+      commit_sha: sha,
+    });
+    const merged = data.filter((pull) => pull.merged_at && pull.base.ref === context.payload.repository.default_branch);
+    if (!merged.length) {
+      directCommits.push({ sha, subject: await gitOutput(exec, ["log", "-1", "--format=%s", sha]) });
+      continue;
+    }
+    for (const pull of merged) pulls.set(pull.number, pull);
+  }
+
+  const included = [...pulls.values()]
+    .filter((pull) => pull.head.ref !== RELEASE_BRANCH)
+    .filter((pull) => !pull.labels.some((label) => label.name === IGNORE_LABEL))
+    .map((pull) => ({
+      number: pull.number,
+      title: pull.title,
+      bump: bumpForLabels(pull.labels.map((label) => label.name)),
+    }))
+    .sort((a, b) => a.number - b.number);
+
+  return { pulls: included, directCommits };
+}
+
+function releasePRBody({ version, latestTag, kind, pulls, directCommits }) {
+  const tag = tagFor(version);
+  const prerelease = version.prerelease.length > 0;
+  const lines = [
+    `Merging this tags \`${tag}\` on the merge commit and publishes it as a GitHub ${prerelease ? "pre-release" : "release"} with generated notes. It changes only the version in the README's install snippet.`,
+    "",
+    `The latest tag is \`${latestTag}\`.`,
+  ];
+
+  if (pulls.length || directCommits.length) {
+    lines.push("", "## Changes", "");
+    for (const pull of pulls) lines.push(`- #${pull.number} ${pull.title} (${pull.bump})`);
+    for (const commit of directCommits) lines.push(`- ${commit.sha.slice(0, 7)} ${commit.subject} (patch, pushed without a PR)`);
+  } else {
+    lines.push("", "No changes since the latest tag: this promotes it to a stable release.");
+  }
+
+  lines.push(
+    "",
+    "## Choosing the version",
+    "",
+    `- Add the \`${STABLE_LABEL}\` label to this PR to release a stable version, or \`${PRERELEASE_LABEL}\` for a pre-release. ${kind === "auto" ? "Neither is set, so a pre-release line continues and a stable line stays stable." : `\`${kind === "stable" ? STABLE_LABEL : PRERELEASE_LABEL}\` is set.`}`,
+    `- A merged PR labelled \`${MAJOR_LABELS.join("` or `")}\` makes a major bump, and \`${MINOR_LABELS.join("` or `")}\` a minor one. Any other PR is a patch.`,
+    `- A merged PR labelled \`${IGNORE_LABEL}\` is left out.`,
+    "",
+    "This PR is updated after every merge to main. See RELEASING.md.",
+  );
+  return lines.join("\n");
+}
+
+async function setKindLabel({ github, context }, pull, kind) {
+  const wanted = kind === "stable" ? STABLE_LABEL : PRERELEASE_LABEL;
+  const unwanted = kind === "stable" ? PRERELEASE_LABEL : STABLE_LABEL;
+  const names = pull.labels.map((label) => label.name);
+  if (names.includes(unwanted)) {
+    await github.rest.issues.removeLabel({
+      owner: context.repo.owner,
+      repo: context.repo.repo,
+      issue_number: pull.number,
+      name: unwanted,
+    });
+  }
+  if (!names.includes(wanted)) {
+    await github.rest.issues.addLabels({
+      owner: context.repo.owner,
+      repo: context.repo.repo,
+      issue_number: pull.number,
+      labels: [wanted],
+    });
+  }
+}
+
+async function ensureLabels({ github, context }) {
+  const labels = [
+    [STABLE_LABEL, "0e8a16", "On the release PR: release a stable version"],
+    [PRERELEASE_LABEL, "fbca04", "On the release PR: release a pre-release"],
+    [IGNORE_LABEL, "ededed", "Leave this PR out of the next release and its notes"],
+  ];
+  for (const [name, color, description] of labels) {
+    try {
+      await github.rest.issues.createLabel({ owner: context.repo.owner, repo: context.repo.repo, name, color, description });
+    } catch (error) {
+      if (error.status !== 422) throw error; // 422: the label exists already.
+    }
+  }
+}
+
+// Works out the next release. Writes the README for the release branch and returns the PR's details,
+// or closes the release PR and returns null when there is nothing to release.
+async function prepareReleasePR({ github, context, core, exec }, dispatchedKind = "auto") {
+  await ensureLabels({ github, context });
+  const pull = await openReleasePR({ github, context });
+
+  const tags = await gitTags(exec);
+  const latest = latestTaggedVersion(tags);
+  if (!latest) throw new Error("No v<semver> tag exists to release after.");
+  const latestTag = tagFor(latest);
+
+  let kind = kindForLabels(pull ? pull.labels.map((label) => label.name) : []);
+  if (dispatchedKind !== "auto") kind = dispatchedKind;
+
+  const { pulls, directCommits } = await changesSince({ github, context, exec }, latestTag);
+  const promoting = kind === "stable" && latest.prerelease.length > 0;
+  if (!pulls.length && !directCommits.length && !promoting) {
+    core.info(`Nothing to release since ${latestTag}.`);
+    if (pull) {
+      await github.rest.issues.createComment({
+        owner: context.repo.owner,
+        repo: context.repo.repo,
+        issue_number: pull.number,
+        body: `Closing: nothing has changed since \`${latestTag}\`.`,
+      });
+      await github.rest.pulls.update({ owner: context.repo.owner, repo: context.repo.repo, pull_number: pull.number, state: "closed" });
+    }
+    return null;
+  }
+
+  const bump = largestBump([...pulls.map((p) => p.bump), ...directCommits.map(() => "patch")]);
+  const version = nextVersion(latest, bump, kind);
+  fs.writeFileSync(README_PATH, withReadmePin(fs.readFileSync(README_PATH, "utf8"), formatVersion(version)));
+
+  return {
+    pullNumber: pull ? pull.number : null,
+    version: formatVersion(version),
+    kind,
+    dispatchedKind,
+    title: `Release ${formatVersion(version)}`,
+    body: releasePRBody({ version, latestTag, kind, pulls, directCommits }),
+  };
+}
+
+// After the release branch is pushed: opens the release PR, or updates its title and description.
+async function upsertReleasePR({ github, context }, plan) {
+  const owner = context.repo.owner;
+  const repo = context.repo.repo;
+  let pull;
+  if (plan.pullNumber) {
+    ({ data: pull } = await github.rest.pulls.update({ owner, repo, pull_number: plan.pullNumber, title: plan.title, body: plan.body }));
+  } else {
+    ({ data: pull } = await github.rest.pulls.create({
+      owner,
+      repo,
+      head: RELEASE_BRANCH,
+      base: context.payload.repository.default_branch,
+      title: plan.title,
+      body: plan.body,
+    }));
+    await github.rest.issues.addLabels({ owner, repo, issue_number: pull.number, labels: [IGNORE_LABEL] });
+  }
+  if (plan.dispatchedKind !== "auto") await setKindLabel({ github, context }, pull, plan.dispatchedKind);
+  return pull.html_url;
+}
+
+module.exports = {
+  RELEASE_BRANCH,
+  parseVersion,
+  formatVersion,
+  compareVersions,
+  latestTaggedVersion,
+  bumpForLabels,
+  largestBump,
+  nextVersion,
+  kindForLabels,
+  readmePin,
+  withReadmePin,
+  releasePRBody,
+  publish,
+  prepareReleasePR,
+  upsertReleasePR,
+};

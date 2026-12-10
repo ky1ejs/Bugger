@@ -35,3 +35,10 @@ jobs:
             -scheme Bugger \
             -destination "id=${{ steps.simulator.outputs.id }}" \
             test | xcbeautify
+
+  test-release-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test the release scripts
+        run: node --test .github/scripts/release.test.cjs
