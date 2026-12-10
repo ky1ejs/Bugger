@@ -1,0 +1,147 @@
+name: Release
+
+# The README's install snippet pins the version to release. See RELEASING.md.
+# - Every merge to main opens or updates the release PR, which bumps that pin.
+# - Merging the release PR tags the new pin and publishes a GitHub release.
+
+on:
+  push:
+    branches: [ main ]
+  # Changing the release-stable or release-prerelease label on the release PR recomputes its version.
+  # pull_request_target runs this file as it is on main, not the release branch's copy.
+  pull_request_target:
+    types: [ labeled, unlabeled ]
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: "Stable release or pre-release. auto continues the current line."
+        type: choice
+        options: [ auto, stable, prerelease ]
+        default: auto
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    # A queued run that a newer one replaces is fine: the newer run tags the commit that set the pin.
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Tag and publish the README's version if it is new
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const release = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/release.cjs`);
+            await release.publish({ github, context, core, exec });
+
+  release-pr:
+    needs: publish
+    # Runs after publish on a push, so a release just tagged isn't proposed again. When publish refuses a
+    # release PR that merged out of date, this proposes the right version. A cancelled publish means a newer run is queued.
+    # On a label change, only for the release PR, which is never from a fork.
+    if: >-
+      !cancelled() && needs.publish.result != 'cancelled' &&
+      (github.event_name != 'pull_request_target' ||
+        (github.event.pull_request.head.ref == 'release/next' &&
+         github.event.pull_request.head.repo.full_name == github.repository &&
+         github.event.pull_request.base.ref == github.event.repository.default_branch &&
+         (github.event.label.name == 'release-stable' || github.event.label.name == 'release-prerelease')))
+    runs-on: ubuntu-latest
+    # Runs queue rather than overlap, so two never push the release branch at once.
+    concurrency:
+      group: release-pr
+      cancel-in-progress: false
+    # Holds the app's secrets, and only main can use it. A manual run must be started on main.
+    environment: kbot
+    permissions:
+      actions: write
+      contents: write
+      issues: write
+      pull-requests: write
+    env:
+      KBOT_APP_ID: ${{ secrets.KBOT_APP_ID }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # On a push, the commit this run is for, so a release merged meanwhile is left to its own run.
+          # Otherwise, main as it is now.
+          ref: ${{ github.event_name == 'push' && github.sha || github.event.repository.default_branch }}
+          fetch-depth: 0
+      - name: Work out the next version
+        id: plan
+        uses: actions/github-script@v9
+        env:
+          DISPATCHED_KIND: ${{ inputs.kind || 'auto' }}
+        with:
+          script: |
+            const release = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/release.cjs`);
+            const plan = await release.prepareReleasePR({ github, context, core, exec }, process.env.DISPATCHED_KIND);
+            if (plan) {
+              core.setOutput("plan", JSON.stringify(plan));
+              core.setOutput("version", plan.version);
+            }
+      - name: Push the release branch
+        id: push
+        if: steps.plan.outputs.version
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C release/next
+          git commit --all --message "Release ${VERSION}"
+          git push --force origin release/next
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Open or update the release PR
+        id: pr
+        if: steps.plan.outputs.version
+        uses: actions/github-script@v9
+        env:
+          PLAN: ${{ steps.plan.outputs.plan }}
+        with:
+          script: |
+            const release = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/release.cjs`);
+            const pull = await release.upsertReleasePR({ github, context }, JSON.parse(process.env.PLAN));
+            core.setOutput("number", pull.number);
+            core.notice(`Release PR: ${pull.url}`);
+      # Approved by the same app as admins' PRs (see auto-approve.yml), so the release PR can auto-merge too.
+      - name: Generate app token
+        id: app-token
+        if: steps.pr.outputs.number && env.KBOT_APP_ID != ''
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.KBOT_APP_ID }}
+          private-key: ${{ secrets.KBOT_APP_PRIVATE_KEY }}
+          # Without owner or repositories, the token covers this repository only.
+          permission-pull-requests: write
+      - name: Approve the release PR
+        if: steps.app-token.outputs.token
+        uses: actions/github-script@v9
+        env:
+          PULL_NUMBER: ${{ steps.pr.outputs.number }}
+          SHA: ${{ steps.push.outputs.sha }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        with:
+          # The job's own token reads. The app's token only approves.
+          script: |
+            const release = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/release.cjs`);
+            await release.approveReleasePR(
+              { github, context, core },
+              {
+                approver: getOctokit(process.env.APP_TOKEN),
+                pullNumber: Number(process.env.PULL_NUMBER),
+                sha: process.env.SHA,
+                appLogin: `${process.env.APP_SLUG}[bot]`,
+              },
+            );
+

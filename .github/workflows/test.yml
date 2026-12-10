@@ -5,6 +5,7 @@ on:
     branches: [ main ]
   push:
     branches: [ main ]
+  # The Release workflow runs this on the release branch, whose pushes start no workflows.
   workflow_dispatch:
 
 jobs:
@@ -35,3 +36,10 @@ jobs:
             -scheme Bugger \
             -destination "id=${{ steps.simulator.outputs.id }}" \
             test | xcbeautify
+
+  test-release-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Test the release scripts
+        run: node --test .github/scripts/release.test.cjs
