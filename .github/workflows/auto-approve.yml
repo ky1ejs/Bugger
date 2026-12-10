@@ -1,7 +1,7 @@
 name: Auto-approve
 
 # main needs one approval. This approves PRs from repository admins, so they can auto-merge once the
-# required checks pass, as in Cut. Everyone else's PRs still need an admin's review. See RELEASING.md.
+# required checks pass. Everyone else's PRs still need an admin's review. See RELEASING.md.
 #
 # The approval comes from a GitHub App whose ID and key are secrets of the ci-app environment, which only
 # main can use. So no workflow on another branch can mint the app's token and approve its own PR.

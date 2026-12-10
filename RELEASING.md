@@ -52,7 +52,7 @@ The release PR is pushed with GitHub Actions' token, which starts no workflows. 
 
 ### Setting up the app
 
-The app needs read and write access to pull requests, and must be installed on this repository. Its ID and private key are the `CI_APP_ID` and `CI_APP_PRIVATE_KEY` secrets of the `ci-app` environment. That environment must be limited to the `main` branch, so no workflow on another branch can use the app to approve its own PR. Without the secrets, nothing is approved, and an admin can still merge by bypassing the ruleset.
+Use a GitHub App made for Bugger alone, not one that other repositories use, so its key can approve nothing outside this repository. It needs read and write access to pull requests and nothing else, and is installed on this repository only. Its ID and private key are the `CI_APP_ID` and `CI_APP_PRIVATE_KEY` secrets of the `ci-app` environment. That environment must be limited to the `main` branch, so no workflow on another branch can use the app to approve its own PR. Without the secrets, nothing is approved, and an admin can still merge by bypassing the ruleset.
 
 The Release workflow uses the `ci-app` environment, so a manual run must be started on `main`.
 
