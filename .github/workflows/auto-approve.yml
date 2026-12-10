@@ -46,7 +46,7 @@ jobs:
           persist-credentials: false
       - name: Approve if admins made every push to the PR's branch
         if: steps.app-token.outputs.token
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         env:
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}

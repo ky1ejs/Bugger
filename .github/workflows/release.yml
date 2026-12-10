@@ -37,7 +37,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Tag and publish the README's version if it is new
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         with:
           script: |
             const release = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/release.cjs`);
@@ -75,7 +75,7 @@ jobs:
           fetch-depth: 0
       - name: Work out the next version
         id: plan
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         env:
           DISPATCHED_KIND: ${{ inputs.kind || 'auto' }}
         with:
@@ -101,7 +101,7 @@ jobs:
       - name: Open or update the release PR
         id: pr
         if: steps.plan.outputs.version
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         env:
           PLAN: ${{ steps.plan.outputs.plan }}
         with:
@@ -122,7 +122,7 @@ jobs:
           permission-pull-requests: write
       - name: Approve the release PR
         if: steps.app-token.outputs.token
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         env:
           PULL_NUMBER: ${{ steps.pr.outputs.number }}
           SHA: ${{ steps.push.outputs.sha }}
