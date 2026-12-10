@@ -453,9 +453,10 @@ async function upsertReleasePR({ github, context }, plan) {
   return { number: pull.number, url: pull.html_url };
 }
 
-// Run with a GitHub App's token: GitHub Actions opened the release PR, and can't approve its own PR.
+// Approves with approver, a client with a GitHub App's token: GitHub Actions opened the release PR, and can't
+// approve its own PR. github, with the job's own token, does the reads.
 // main dismisses approvals on push, so this approves each commit the Release workflow pushes, and only that commit.
-async function approveReleasePR({ github, context, core }, { pullNumber, sha, appLogin, attempts = 10, delayMs = 3000 }) {
+async function approveReleasePR({ github, context, core }, { approver, pullNumber, sha, appLogin, attempts = 10, delayMs = 3000 }) {
   let pull;
   for (let attempt = 1; ; attempt++) {
     ({ data: pull } = await github.rest.pulls.get({ ...context.repo, pull_number: pullNumber }));
@@ -476,7 +477,7 @@ async function approveReleasePR({ github, context, core }, { pullNumber, sha, ap
     core.info("The release PR is already approved at this commit.");
     return;
   }
-  await github.rest.pulls.createReview({ ...context.repo, pull_number: pullNumber, commit_id: sha, event: "APPROVE" });
+  await approver.rest.pulls.createReview({ ...context.repo, pull_number: pullNumber, commit_id: sha, event: "APPROVE" });
   core.notice(`Approved release PR #${pullNumber} at ${sha.slice(0, 7)}.`);
 }
 
@@ -520,8 +521,9 @@ async function pushesSinceCreation({ github, context }, { branch, sha, attempts,
   return null;
 }
 
-// Approves a PR into main that a repository admin opened from this repository, when admins made every push to
-// its branch since the branch was created from a commit already on main. Anyone else's change needs a review.
+// Approves a PR into main that a repository admin opened from this repository, when admins made every push to its
+// branch since the branch was created, the creating push included. An admin who pushes commits vouches for them,
+// whoever wrote them. Anyone else's push needs a review.
 // github reads with the job's own token; approver is a client with the app's token and only approves.
 async function approveAdminPR({ github, context, core }, { approver, appLogin, attempts = 5, delayMs = 3000 }) {
   const pull = context.payload.pull_request;
@@ -536,15 +538,6 @@ async function approveAdminPR({ github, context, core }, { approver, appLogin, a
     for (const login of new Set(pushes.map((push) => push.actor?.login))) {
       if (!(await isAdmin(github, context, login))) return needsReview(`${login ?? "An unknown account"} pushed to ${pull.head.ref}`);
     }
-    const start = pushes[pushes.length - 1].after;
-    const { data: comparison } = await github.rest.repos.compareCommitsWithBasehead({
-      ...context.repo,
-      basehead: `${context.payload.repository.default_branch}...${start}`,
-    });
-    if (!["behind", "identical"].includes(comparison.status)) {
-      return needsReview(`${pull.head.ref} was created from ${start.slice(0, 7)}, which isn't on the default branch`);
-    }
-
     const { data: current } = await github.rest.pulls.get({ ...context.repo, pull_number: pull.number });
     if (current.head.sha !== sha) return needsReview(`The PR moved on to ${current.head.sha.slice(0, 7)} while this ran`);
     const reviews = await github.paginate(github.rest.pulls.listReviews, { ...context.repo, pull_number: pull.number });

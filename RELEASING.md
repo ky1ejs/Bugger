@@ -43,7 +43,7 @@ To promote a pre-release to stable with nothing new merged, run the Release work
 
 `main` needs one approving review. The kbot app approves the PRs that don't need a person's review:
 
-- `auto-approve.yml` approves a PR into `main` when a repository admin opened it from a branch of this repository, and admins made every push to that branch since it was created from a commit already on `main`. The repository's activity log shows who pushed. A push by anyone else, or a PR from a fork, needs an admin's review. If the log doesn't reach back to the branch's creation, as for a branch older than the log, the PR needs a review too.
+- `auto-approve.yml` approves a PR into `main` when a repository admin opened it from a branch of this repository, and admins made every push to that branch since it was created, the creating push included. The repository's activity log shows who pushed. An admin who pushes commits vouches for them, whoever wrote them. A push by anyone else, or a PR from a fork, needs an admin's review, and so does a branch older than the log reaches.
 - The Release workflow approves each commit it pushes to the release PR. GitHub Actions opens that PR, and can't approve a PR it opened.
 
 Auto-merge waits only for the checks the `main` ruleset requires. Without required checks, an approved PR merges straight away, before CI finishes. So the ruleset must require `build-bugger`, `build-demo-app`, `test-demo` and `test-release-scripts`.
@@ -62,6 +62,6 @@ The Release workflow uses the `kbot` environment, so a manual run must be starte
 
 ## Requirements
 
-- The `main` ruleset must require the `build-bugger`, `build-demo-app`, `test-demo` and `test-release-scripts` checks, or an approved PR set to auto-merge merges before CI finishes.
+- An admin adds the `build-bugger`, `build-demo-app`, `test-demo` and `test-release-scripts` checks to the `main` ruleset's required status checks once this is set up. Until then, an approved PR set to auto-merge merges before CI finishes.
 - The repository setting "Allow GitHub Actions to create and approve pull requests" must be on, or the workflow can't open the release PR. It also lets a workflow approve PRs with GitHub Actions' token, which matters only if someone other than an admin gets write access.
 - If a release PR merges before the workflow has updated it for the newest merge, and its version is now wrong, the workflow tags nothing and opens a new release PR with the right version.

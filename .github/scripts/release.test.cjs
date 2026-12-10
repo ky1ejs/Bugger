@@ -318,18 +318,12 @@ test("the app approves only the commit the run pushed, once", async () => {
   const created = [];
   const warnings = [];
   const pull = { head: { ref: "release/next", sha: "abc", repo: { full_name: "ky1ejs/Bugger" } } };
-  const github = {
-    paginate: async () => reviews,
-    rest: {
-      pulls: {
-        get: async () => ({ data: pull }),
-        createReview: async (args) => created.push([args.pull_number, args.commit_id, args.event]),
-      },
-    },
-  };
+  const github = { paginate: async () => reviews, rest: { pulls: { get: async () => ({ data: pull }) } } };
+  // Only the approver, with the app's token, may write.
+  const approver = { rest: { pulls: { createReview: async (args) => created.push([args.pull_number, args.commit_id, args.event]) } } };
   const quietCore = { ...core, warning: (message) => warnings.push(message) };
   const approve = (sha) =>
-    release.approveReleasePR({ github, context, core: quietCore }, { pullNumber: 99, sha, appLogin: "bugger-ci[bot]", attempts: 2, delayMs: 1 });
+    release.approveReleasePR({ github, context, core: quietCore }, { approver, pullNumber: 99, sha, appLogin: "bugger-ci[bot]", attempts: 2, delayMs: 1 });
 
   await approve("abc");
   assert.deepEqual(created, [[99, "abc", "APPROVE"]]);
@@ -353,10 +347,9 @@ test("the app approves only the commit the run pushed, once", async () => {
   await assert.rejects(approve("def"), /isn't the release PR/);
 });
 
-test("admins' PRs are approved only when admins made every push since the branch came from main", async () => {
+test("admins' PRs are approved only when admins made every push since the branch was created", async () => {
   const permissions = { kyle: "admin", sam: "write" };
   let activity = [];
-  let comparison = "behind";
   const reviews = [];
   const created = [];
   const refs = [];
@@ -377,10 +370,6 @@ test("admins' PRs are approved only when admins made every push since the branch
         getCollaboratorPermissionLevel: async ({ username }) => {
           if (!permissions[username]) throw Object.assign(new Error("Not Found"), { status: 404 });
           return { data: { permission: permissions[username] } };
-        },
-        compareCommitsWithBasehead: async ({ basehead }) => {
-          assert.match(basehead, /^main\.\.\./);
-          return { data: { status: comparison } };
         },
       },
       pulls: { get: async () => ({ data: { head: { sha: currentSha } } }) },
@@ -406,20 +395,19 @@ test("admins' PRs are approved only when admins made every push since the branch
   await approve();
   assert.equal(created.length, 0);
 
-  // An admin created the branch from a collaborator's commit that isn't on main.
-  activity = [push("c", "kyle"), push("a", "kyle", "branch_creation")];
-  comparison = "diverged";
+  // A collaborator created the branch, even though an admin pushed after.
+  activity = [push("c", "kyle"), push("a", "sam", "branch_creation")];
   await approve();
   assert.equal(created.length, 0);
 
   // The log doesn't reach back to the branch's creation.
   activity = [push("c", "kyle"), push("b", "kyle")];
-  comparison = "behind";
   await approve();
   assert.equal(created.length, 0);
 
-  // Admins made every push since the branch came from main. Pushes before an earlier deletion don't matter.
-  activity = [push("c", "kyle"), push("a", "kyle", "branch_creation"), push("z", "sam")];
+  // Admins made every push since the branch was created, the creating push carrying new commits as usual.
+  // Pushes before an earlier deletion don't matter.
+  activity = [push("c", "kyle"), push("b", "kyle", "branch_creation"), push("z", "sam")];
   await approve();
   assert.deepEqual(created, [[7, "c"]]);
 
@@ -447,7 +435,7 @@ test("admins' PRs are approved only when admins made every push since the branch
 
   // A failed read leaves the PR for a review, with a warning, rather than failing the job.
   pull.user.login = "kyle";
-  github.rest.repos.compareCommitsWithBasehead = async () => {
+  github.rest.pulls.get = async () => {
     throw new Error("Resource not accessible");
   };
   await approve();
