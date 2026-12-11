@@ -420,8 +420,9 @@ async function prepareReleasePR({ github, context, core, exec }, dispatchedKind 
   const title = `Release ${formatVersion(version)}`;
   const body = releasePRBody({ version, latestTag, kind, pulls, directCommits });
   // A push to the release branch dismisses the approval that decides the release, so this pushes only when the
-  // release changes: a merge that changes nothing released, such as docs, leaves the PR as it is, and so does the
-  // release PR's own push or a label change that keeps its version. A manual run always rebuilds from main.
+  // title or description changes: a merge that changes nothing released, such as docs, leaves the PR as it is, and
+  // so does the release PR's own push. The description names the release label, so a label change always pushes,
+  // and so does a manual run.
   if (context.eventName !== "workflow_dispatch" && pull && pull.title === title && pull.body === body) {
     core.info(`Release PR #${pull.number} already proposes ${formatVersion(version)} with these changes.`);
     return null;

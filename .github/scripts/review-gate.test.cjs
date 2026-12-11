@@ -9,9 +9,10 @@ function stubGitHub(state) {
   const statuses = [];
   const heads = [];
   const github = {
-    paginate: Object.assign(async () => state.reviews, {
+    // Lists every open PR into main, or the reviews of the PR being checked.
+    paginate: Object.assign(async (method, args) => (args.pull_number ? state.reviews : state.open ?? [state.pull]), {
       iterator: async function* (route, { ref }) {
-        assert.equal(ref, `refs/heads/${state.pull.head.ref}`);
+        assert.equal(ref, `refs/heads/${state.branch ?? state.pull.head.ref}`);
         // Two pages, to check the walk goes on past the first.
         yield { data: state.activity.slice(0, 1) };
         yield { data: state.activity.slice(1) };
@@ -128,6 +129,29 @@ test("passes a PR only when an admin's latest decision approves its latest commi
     state.reviews = reviews;
     assert.equal(await verdict(), expected, reason);
   }
+});
+
+test("a commit passes when any open PR at that commit passes", async () => {
+  const admin = { number: 7, user: { login: "kyle" }, head: { ref: "feature", sha: "c", repo: { full_name: "ky1ejs/Bugger" } } };
+  const copy = { number: 9, user: { login: "mallory" }, head: { ref: "feature", sha: "c", repo: { full_name: "mallory/Bugger" } } };
+  const state = {
+    pull: copy,
+    open: [admin, copy],
+    branch: "feature",
+    reviews: [],
+    activity: [push("c", "kyle"), push("a", "kyle", "branch_creation")],
+  };
+  const { github, statuses } = stubGitHub(state);
+
+  // A fork's copy of an admin's branch keeps the commit's pass, without kylejs-bot approving the copy.
+  assert.equal(await gate.runGate({ github, context: contextFor("mallory", "feature"), core }, { attempts: 1, delayMs: 1 }), null);
+  assert.deepEqual(statuses.at(-1).slice(0, 3), ["c", "success", "review-gate"]);
+  assert.match(statuses.at(-1)[3], /#7/);
+
+  // Once the admin's branch moves on, the copy needs an approval of its own.
+  admin.head = { ...admin.head, sha: "d" };
+  assert.equal(await gate.runGate({ github, context: contextFor("mallory", "feature"), core }, { attempts: 1, delayMs: 1 }), null);
+  assert.deepEqual(statuses.at(-1).slice(0, 3), ["c", "pending", "review-gate"]);
 });
 
 test("a failed read sets an error status, with a warning, rather than failing the job", async () => {

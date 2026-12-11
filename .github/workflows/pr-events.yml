@@ -2,8 +2,8 @@ name: PR events
 
 # Starts the Review gate and Release workflows when a PR into main changes or is reviewed. Those run as they are on
 # main, with main's secrets, whoever opened the PR. This run does nothing itself and gets no access.
-# pull_request_target would do this in one step, but GitHub blocks it in public repositories by default.
-# See RELEASING.md.
+# pull_request_target has no review event, and a review's own run on a fork's PR gets a read-only token, so the
+# gate needs workflow_run. See RELEASING.md.
 on:
   pull_request:
     branches: [ main ]

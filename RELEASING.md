@@ -50,7 +50,11 @@ To promote a pre-release to stable with nothing new merged, run the Release work
 
 The approval alone isn't enough, because kylejs-bot can give it: anyone with its key could approve a fork's PR. The gate can't be passed that way. It reads reviews and pushes from GitHub itself, only admins count, and kylejs-bot has no access to commit statuses or workflows.
 
-The PR events workflow (`pr-events.yml`) runs when a PR into `main` changes or is reviewed, and does nothing else. Its completion starts the Review gate and Release workflows through `workflow_run`, which runs them as they are on `main`, with `main`'s secrets, never a PR's copy. A fork's own runs get a read-only token, so they can't set the status. `pull_request_target` would do this in one step, but since December 2026 GitHub blocks it in public repositories unless the repository's Actions settings allow it.
+The status belongs to a commit, not a PR. A commit passes if any open PR into `main` at that commit passes, so a second PR at the same commit, such as a fork's copy of an admin's branch, can't set it back to pending.
+
+The ruleset can only require that the status comes from GitHub Actions, not from this workflow. A workflow on a branch of this repository can ask for write access to statuses and set it, so only admins may have write access to this repository. A fork's runs can't: they always get a read-only token.
+
+The PR events workflow (`pr-events.yml`) runs when a PR into `main` changes or is reviewed, and does nothing else. Its completion starts the Review gate and Release workflows through `workflow_run`, which runs them as they are on `main`, with `main`'s secrets, never a PR's copy. `pull_request_target` would run main's copy too, but it has no event for a review, and a review's own run on a fork's PR gets a read-only token.
 
 If a fork's PR deletes or breaks the PR events workflow, the gate never runs for it and the PR can't merge.
 
@@ -75,7 +79,7 @@ The key is shared, so anyone who reads it from one repository could approve PRs,
 - A tag ruleset on all tags that blocks creating, updating and deleting them, with a bypass only for admins and the GitHub Actions app. SwiftPM reads a tag with or without the `v` as a version, so `v*` alone isn't enough. The Release workflow creates release tags with GitHub Actions' own token.
 - Read-only default workflow permissions, and every workflow that runs a PR's code asking for no write access, so a PR's checks can't use the GitHub Actions bypass to create a tag or set the `review-gate` status.
 
-With all three, a leaked key can't create or move a tag, or get a PR merged without an admin. Keep the key only in environments limited to `main`. If it leaks, delete it in the app's settings and set a new one everywhere.
+With all three, and only admins with write access, a leaked key can't create or move a tag, or get a PR merged without an admin. Keep the key only in environments limited to `main`. If it leaks, delete it in the app's settings and set a new one everywhere.
 
 The Release workflow uses the `kylejs-bot` environment, so a manual run must be started on `main`.
 
@@ -83,6 +87,7 @@ The Release workflow uses the `kylejs-bot` environment, so a manual run must be 
 
 - The `main` ruleset requires the five checks above, with `review-gate` from the GitHub Actions app, and approval of the most recent reviewable push.
 - kylejs-bot has read and write access to contents and pull requests, no other access, and is installed on this repository.
+- Only admins have write access to the repository, as a workflow on any branch could set the `review-gate` status.
 - Default workflow permissions are read-only.
 - A tag ruleset blocks creating, updating and deleting all tags, with a bypass for admins and the GitHub Actions app.
 - The repository setting "Allow GitHub Actions to create and approve pull requests" is off. Nothing here needs it, and with it on, any workflow could approve a PR with GitHub Actions' own token.

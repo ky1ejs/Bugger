@@ -116,9 +116,27 @@ async function runGate({ github, context, core }, { attempts = 5, delayMs = 3000
     core.info("No open PR into the default branch matches this run.");
     return null;
   }
+  const gate = { github, context, isAdmin: admins(github, context), attempts, delayMs };
   let verdict;
   try {
-    verdict = await evaluate({ github, context, isAdmin: admins(github, context), attempts, delayMs }, pull);
+    verdict = await evaluate(gate, pull);
+    // A status belongs to the commit, not the PR, so another open PR at the same commit, such as a fork's copy
+    // of an admin's branch, must not undo that commit's pass. The commit passes if any of its PRs does.
+    if (verdict.state !== "success") {
+      const others = await github.paginate(github.rest.pulls.list, {
+        ...context.repo,
+        state: "open",
+        base: context.payload.repository.default_branch,
+        per_page: 100,
+      });
+      for (const other of others.filter((p) => p.head.sha === pull.head.sha && p.number !== pull.number)) {
+        const passed = await evaluate(gate, other);
+        if (passed.state === "success") {
+          verdict = { state: "success", description: `Passed as #${other.number}: ${passed.description}` };
+          break;
+        }
+      }
+    }
   } catch (error) {
     core.warning(`Couldn't check #${pull.number}: ${error.message}`);
     verdict = { state: "error", description: "Couldn't check this PR. Re-run the Review gate workflow." };

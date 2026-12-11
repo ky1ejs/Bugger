@@ -372,7 +372,7 @@ test("the release PR is left alone when it already proposes the same release", a
   const onPREvent = { ...context, eventName: "workflow_run" };
   assert.equal(await inRepo(repo, (exec) => release.prepareReleasePR({ github, context: onPREvent, core, exec })), null);
 
-  // A label that changes the version pushes.
+  // A label change pushes, as the description names the label.
   open.labels = [{ name: "release-stable" }];
   const stable = await inRepo(repo, (exec) => release.prepareReleasePR({ github, context: onPREvent, core, exec }));
   assert.equal(stable.version, "2.0.0");
