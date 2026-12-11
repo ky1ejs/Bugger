@@ -45,4 +45,4 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Test the release scripts
-        run: node --test .github/scripts/release.test.cjs
+        run: node --test .github/scripts/*.test.cjs

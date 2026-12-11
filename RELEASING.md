@@ -39,39 +39,50 @@ To promote a pre-release to stable with nothing new merged, run the Release work
 
 ## Approvals and checks
 
-`main` needs one approving review, given after the PR's most recent push by someone other than the person who pushed it, and the checks `build-bugger`, `build-demo-app`, `test-demo` and `test-release-scripts`. Auto-merge waits only for those required checks, so without them an approved PR merges before CI finishes.
+`main` needs one approving review, given after the PR's most recent push by someone other than the person who pushed it, and the checks `build-bugger`, `build-demo-app`, `test-demo`, `test-release-scripts` and `review-gate`. Auto-merge waits only for those required checks, so without them an approved PR merges before CI finishes.
 
-`auto-approve.yml` approves a PR into `main` when a repository admin opened it from a branch of this repository, and admins made every push to that branch since it was created, the creating push included. The repository's activity log shows who pushed. An admin who pushes commits vouches for them, whoever wrote them. A push by anyone else, or a PR from a fork, needs an admin's review, and so does a branch older than the log reaches.
+### The review gate
 
-The kylejs-bot app opens the release PR and pushes its commits, so its checks run as on any other PR. A PR opened with GitHub Actions' own token runs its workflows only once a maintainer approves them, and its pushes start none. An app can't approve a PR it opened, so an admin approves the release PR. That approval is the decision to release, so check first that the PR changes only the README's pin. A merge that doesn't change what the release PR proposes, such as a docs change, leaves the PR and its approval as they are. One that does pushes a new commit, which dismisses the approval, and so does one after someone edits the release PR's description.
+`review-gate` is a commit status that the Review gate workflow (`review-gate.yml`) sets on each PR's latest commit. It passes when either:
+
+- A repository admin opened the PR from a branch of this repository, and admins made every push to that branch since it was created, the creating push included. The repository's activity log shows who pushed. An admin who pushes commits vouches for them, whoever wrote them. The kylejs-bot app then approves the PR, so it can auto-merge once its checks pass.
+- An admin's latest review approves the PR's latest commit. Anyone else's PR, a PR from a fork, the release PR and a branch older than the log reaches need this. A new push sets the status back to pending until an admin approves again.
+
+The approval alone isn't enough, because kylejs-bot can give it: anyone with its key could approve a fork's PR. The gate can't be passed that way. It reads reviews and pushes from GitHub itself, only admins count, and kylejs-bot has no access to commit statuses or workflows.
+
+The PR events workflow (`pr-events.yml`) runs when a PR into `main` changes or is reviewed, and does nothing else. Its completion starts the Review gate and Release workflows through `workflow_run`, which runs them as they are on `main`, with `main`'s secrets, never a PR's copy. A fork's own runs get a read-only token, so they can't set the status. `pull_request_target` would do this in one step, but since December 2026 GitHub blocks it in public repositories unless the repository's Actions settings allow it.
+
+If a fork's PR deletes or breaks the PR events workflow, the gate never runs for it and the PR can't merge.
+
+### The release PR
+
+The kylejs-bot app opens the release PR and pushes its commits, so its checks run as on any other PR. A PR opened with GitHub Actions' own token runs its workflows only once a maintainer approves them, and its pushes start none. An app can't approve a PR it opened, so an admin approves the release PR. That approval is the decision to release, so check first that the PR changes only the README's pin. A merge that doesn't change what the release PR proposes, such as a docs change, leaves the PR and its approval as they are. One that does pushes a new commit, which dismisses the approval, and so does editing the release PR's description.
 
 To rebuild the release PR from `main`, for example when it conflicts with a README change, run the Release workflow from the Actions tab with kind `auto`. A manual run always pushes a fresh release commit.
 
 ### The kylejs-bot app
 
-kylejs-bot is one GitHub App shared by the owner's personal repositories, installed only on the repositories that use it. It has read and write access to contents and to pull requests, and no access to workflows, so it can't change a workflow file or the token permissions one asks for:
+kylejs-bot is one GitHub App shared by the owner's personal repositories, installed only on the repositories that use it. It has read and write access to contents and to pull requests, and no other access, so it can't change a workflow file, the token permissions one asks for, or a commit status:
 
 - Its approvals count toward the required review only with write access to contents. With pull requests alone, GitHub shows the approval but still asks for one.
 - Contents lets the Release workflow push the release branch.
 
-Each run asks for a token for this repository alone. Its ID and private key are the `KYLEJS_BOT_APP_ID` and `KYLEJS_BOT_APP_PRIVATE_KEY` secrets of this repository's `kylejs-bot` environment. That environment must be limited to the `main` branch, so no workflow on another branch can use the app, for example to approve its own PR. Create the environment and limit it before adding the secrets: GitHub creates a missing environment, with no branch limit, the first time a workflow names it. Without the secrets, or without the contents access, nothing is approved, and the Release workflow fails whenever it has a release PR to open or update.
+Each run asks for a token for this repository alone. The app's client ID is the repository variable `KYLEJS_BOT_CLIENT_ID`, and its private key is the `KYLEJS_BOT_APP_PRIVATE_KEY` secret of this repository's `kylejs-bot` environment. That environment must be limited to the `main` branch, so no workflow on another branch can use the key. Create the environment and limit it before adding the secret: GitHub creates a missing environment, with no branch limit, the first time a workflow names it. Without the variable and the key, nothing is approved, and the Release workflow fails whenever it has a release PR to open or update. The review gate works without them.
 
 The key is shared, so anyone who reads it from one repository could approve PRs, push to any branch a ruleset doesn't protect, and run a PR's checks, in every repository kylejs-bot is installed on. So install it only on repositories that have all of these:
 
-- A `main` that needs a reviewed PR that only admins can bypass, with the approval required after the most recent push. Without that, a leaked key could push to any open PR and approve it itself.
+- A `main` that needs a reviewed PR that only admins can bypass, with the approval required after the most recent push, and a gate like `review-gate` that its approvals can't pass.
 - A tag ruleset on all tags that blocks creating, updating and deleting them, with a bypass only for admins and the GitHub Actions app. SwiftPM reads a tag with or without the `v` as a version, so `v*` alone isn't enough. The Release workflow creates release tags with GitHub Actions' own token.
-- Read-only default workflow permissions, and every workflow that runs a PR's code asking for no write access, so a PR's checks can't use the GitHub Actions bypass to create a tag.
+- Read-only default workflow permissions, and every workflow that runs a PR's code asking for no write access, so a PR's checks can't use the GitHub Actions bypass to create a tag or set the `review-gate` status.
 
-With all three, a leaked key can't create or move a tag, or approve its own push. It can still approve and merge a PR from a fork, because the fork's owner made that PR's push. So treat the key like the password of a collaborator with write access.
-
-Keep the key only in environments limited to `main`. If it leaks, delete it in the app's settings and set a new one everywhere.
+With all three, a leaked key can't create or move a tag, or get a PR merged without an admin. Keep the key only in environments limited to `main`. If it leaks, delete it in the app's settings and set a new one everywhere.
 
 The Release workflow uses the `kylejs-bot` environment, so a manual run must be started on `main`.
 
 ## Requirements
 
-- The `main` ruleset requires the four checks above, and approval of the most recent reviewable push.
-- kylejs-bot has read and write access to contents and pull requests, no access to workflows, and is installed on this repository.
+- The `main` ruleset requires the five checks above, with `review-gate` from the GitHub Actions app, and approval of the most recent reviewable push.
+- kylejs-bot has read and write access to contents and pull requests, no other access, and is installed on this repository.
 - Default workflow permissions are read-only.
 - A tag ruleset blocks creating, updating and deleting all tags, with a bypass for admins and the GitHub Actions app.
 - The repository setting "Allow GitHub Actions to create and approve pull requests" is off. Nothing here needs it, and with it on, any workflow could approve a PR with GitHub Actions' own token.
