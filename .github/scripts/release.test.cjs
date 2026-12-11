@@ -329,14 +329,43 @@ test("the release PR counts only changes to the package", async () => {
   const promotion = await inRepo(repo, (exec) => release.prepareReleasePR({ github, context, core, exec }));
   assert.equal(promotion.version, "2.0.0");
   assert.match(promotion.body, /No package changes since the latest tag/);
+  repo.git("checkout", "--quiet", "README.md");
 
   const manifest = repo.merge("Manifest", undefined, "Package.swift");
   pulls[manifest] = pullFor(30);
+  // Single-parent commits, as a squash merge or a push straight to main makes.
+  pulls[repo.commit("Squashed fix", undefined, "Sources/Fix.swift")] = pullFor(31);
+  pulls[repo.commit("Squashed docs", undefined, "docs/Guide.md")] = pullFor(32);
+  const direct = repo.commit("Direct fix", undefined, "Sources/Direct.swift");
+  repo.commit("Direct test", undefined, "Tests/BuggerTests/Direct.swift");
   open.labels = [];
   const plan = await inRepo(repo, (exec) => release.prepareReleasePR({ github, context, core, exec }));
   assert.equal(plan.version, "2.0.0-beta.4");
   assert.match(plan.body, /#30 PR 30 \(patch\)/);
-  assert.doesNotMatch(plan.body, /#26|#28|#29/);
+  assert.match(plan.body, /#31 PR 31 \(patch\)/);
+  assert.match(plan.body, new RegExp(`${direct.slice(0, 7)} Direct fix \\(patch, pushed without a PR\\)`));
+  assert.doesNotMatch(plan.body, /#26|#28|#29|#32|Direct test/);
+});
+
+test("the release PR is left alone when it already proposes the same release", async () => {
+  const repo = scratchRepo();
+  repo.commit("beta", "2.0.0-beta.3");
+  repo.git("tag", "v2.0.0-beta.3");
+  const fix = repo.merge("A fix");
+
+  const open = pullFor(27, { head: "release/next" });
+  delete open.merged_at;
+  const { github, calls } = stubGitHub({ [fix]: pullFor(26) }, [open]);
+  const plan = await inRepo(repo, (exec) => release.prepareReleasePR({ github, context, core, exec }));
+  assert.equal(plan.pullNumber, 27);
+
+  // The PR now shows that plan. A docs merge changes nothing released, so nothing is pushed or edited.
+  Object.assign(open, { title: plan.title, body: plan.body });
+  repo.git("checkout", "--quiet", "README.md");
+  repo.merge("Docs", undefined, "RELEASING.md");
+  assert.equal(await inRepo(repo, (exec) => release.prepareReleasePR({ github, context, core, exec })), null);
+  assert.equal(release.readmePin(fs.readFileSync(path.join(repo.dir, "README.md"), "utf8")), "2.0.0-beta.3");
+  assert.deepEqual(calls, []);
 });
 
 test("the app opens the release PR, and the job's own token labels it", async () => {

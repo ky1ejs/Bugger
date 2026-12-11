@@ -7,7 +7,7 @@ The version pinned in the README's install snippet, `.package(url: "https://gith
 ## How a release happens
 
 1. Merge PRs into `main` as usual.
-2. After each merge that changes the package, the workflow opens or updates a PR titled "Release <version>" from the `release/next` branch. It changes only the README's pinned version, and its description lists the PRs going into the release.
+2. After a merge that changes the package, the workflow opens or updates a PR titled "Release <version>" from the `release/next` branch. It changes only the README's pinned version, and its description lists the PRs going into the release.
 3. Approve and merge the release PR when you want to release. The workflow tags the merge commit `v<version>` and publishes a GitHub release with generated notes. A pre-release is published as one and isn't marked as the latest release.
 
 A merge that leaves the README's pin on a version that is already tagged publishes nothing.
@@ -43,7 +43,7 @@ To promote a pre-release to stable with nothing new merged, run the Release work
 
 `auto-approve.yml` approves a PR into `main` when a repository admin opened it from a branch of this repository, and admins made every push to that branch since it was created, the creating push included. The repository's activity log shows who pushed. An admin who pushes commits vouches for them, whoever wrote them. A push by anyone else, or a PR from a fork, needs an admin's review, and so does a branch older than the log reaches.
 
-The kbot app opens the release PR and pushes its commits, so its checks run as on any other PR. A PR opened with GitHub Actions' own token runs its workflows only once a maintainer approves them, and its pushes start none. An app can't approve a PR it opened, so an admin approves the release PR. That approval is the decision to release.
+The kbot app opens the release PR and pushes its commits, so its checks run as on any other PR. A PR opened with GitHub Actions' own token runs its workflows only once a maintainer approves them, and its pushes start none. An app can't approve a PR it opened, so an admin approves the release PR. That approval is the decision to release. A merge that doesn't change what the release PR proposes, such as a docs change, leaves the PR and its approval as they are. One that does pushes a new commit, which dismisses the approval.
 
 ### The kbot app
 
@@ -52,13 +52,14 @@ kbot is one GitHub App shared by the owner's personal repositories, installed on
 - Its approvals count toward the required review only with write access to contents. With pull requests alone, GitHub shows the approval but still asks for one.
 - Contents lets the Release workflow push the release branch.
 
-Each run asks for a token for this repository alone. Its ID and private key are the `KBOT_APP_ID` and `KBOT_APP_PRIVATE_KEY` secrets of this repository's `kbot` environment. That environment must be limited to the `main` branch, so no workflow on another branch can use the app, for example to approve its own PR. Create the environment and limit it before adding the secrets: GitHub creates a missing environment, with no branch limit, the first time a workflow names it. Without the secrets, nothing is approved and the release PR can't be opened.
+Each run asks for a token for this repository alone. Its ID and private key are the `KBOT_APP_ID` and `KBOT_APP_PRIVATE_KEY` secrets of this repository's `kbot` environment. That environment must be limited to the `main` branch, so no workflow on another branch can use the app, for example to approve its own PR. Create the environment and limit it before adding the secrets: GitHub creates a missing environment, with no branch limit, the first time a workflow names it. Without the secrets, or without the contents access, nothing is approved, and the Release workflow fails whenever it has a release PR to open or update.
 
-The key is shared, so anyone who reads it from one repository could approve PRs, and push to any branch but a protected one, in every repository kbot is installed on. So:
+The key is shared, so anyone who reads it from one repository could approve PRs, push to any branch a ruleset doesn't protect, and create tags, in every repository kbot is installed on. So install kbot only on repositories that have both:
 
-- Install kbot only on repositories where nobody but an admin can change what runs on `main`: their `main` must need a reviewed PR that only admins can bypass.
-- Protect release tags with a tag ruleset that blocks updating and deleting `v*` tags, so nobody can move a released version.
-- Keep the key only in environments limited to `main`. If it leaks, delete it in the app's settings and set a new one everywhere.
+- A `main` that needs a reviewed PR that only admins can bypass, so nobody but an admin can change what runs on `main`.
+- A tag ruleset on `v*` tags that blocks creating, updating and deleting them, with a bypass only for admins and the GitHub Actions app. The Release workflow creates release tags with GitHub Actions' own token, so a leaked kbot key can't create or move a version tag.
+
+Keep the key only in environments limited to `main`. If it leaks, delete it in the app's settings and set a new one everywhere.
 
 The Release workflow uses the `kbot` environment, so a manual run must be started on `main`.
 
@@ -66,5 +67,6 @@ The Release workflow uses the `kbot` environment, so a manual run must be starte
 
 - The `main` ruleset requires the four checks above.
 - kbot has read and write access to contents and pull requests, and is installed on this repository.
-- A tag ruleset blocks updating and deleting `v*` tags.
+- A tag ruleset blocks creating, updating and deleting `v*` tags, with a bypass for admins and the GitHub Actions app.
+- The repository setting "Allow GitHub Actions to create and approve pull requests" is off. Nothing here needs it, and with it on, any workflow could approve a PR with GitHub Actions' own token.
 - If a release PR merges before the workflow has updated it for the newest merge, and its version is now wrong, the workflow tags nothing and opens a new release PR with the right version.

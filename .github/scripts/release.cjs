@@ -330,7 +330,7 @@ function releasePRBody({ version, latestTag, kind, pulls, directCommits }) {
     `- A merged PR labelled \`${MAJOR_LABELS.join("` or `")}\` makes a major bump, and \`${MINOR_LABELS.join("` or `")}\` a minor one. Any other PR is a patch.`,
     `- A merged PR labelled \`${IGNORE_LABEL}\` is left out, and so is one that changes none of ${PACKAGE_PATHS.map((p) => `\`${p}\``).join(", ")}.`,
     "",
-    "This PR is updated after every merge to main. See RELEASING.md.",
+    "This PR is updated when a merge to main changes what it releases. See RELEASING.md.",
   );
   return lines.join("\n");
 }
@@ -387,8 +387,8 @@ async function plannedVersion({ github, context, exec }, { head, kind }) {
   return { latestTag, pulls, directCommits, version: nextVersion(latest, bump, kind) };
 }
 
-// Works out the next release. Writes the README for the release branch and returns the PR's details,
-// or closes the release PR and returns null when there is nothing to release.
+// Works out the next release. Writes the README for the release branch and returns the PR's details.
+// Returns null when the open release PR already proposes it, or closes the release PR when there is nothing to release.
 async function prepareReleasePR({ github, context, core, exec }, dispatchedKind = "auto") {
   await ensureLabels({ github, context });
   const pull = await openReleasePR({ github, context });
@@ -417,16 +417,17 @@ async function prepareReleasePR({ github, context, core, exec }, dispatchedKind 
     // Happens when publishing this version failed. A release PR would have nothing to change.
     throw new Error(`main already pins ${formatVersion(version)}, but it isn't tagged. Re-run the failed publish job to release it.`);
   }
+  const title = `Release ${formatVersion(version)}`;
+  const body = releasePRBody({ version, latestTag, kind, pulls, directCommits });
+  // A push to the release branch dismisses the approval that decides the release, so push only when the
+  // release changes. A merge that changes nothing released, such as docs, leaves the PR as it is.
+  if (pull && pull.title === title && pull.body === body) {
+    core.info(`Release PR #${pull.number} already proposes ${formatVersion(version)} with these changes.`);
+    return null;
+  }
   fs.writeFileSync(README_PATH, withReadmePin(readme, formatVersion(version)));
 
-  return {
-    pullNumber: pull ? pull.number : null,
-    version: formatVersion(version),
-    kind,
-    dispatchedKind,
-    title: `Release ${formatVersion(version)}`,
-    body: releasePRBody({ version, latestTag, kind, pulls, directCommits }),
-  };
+  return { pullNumber: pull ? pull.number : null, version: formatVersion(version), kind, dispatchedKind, title, body };
 }
 
 // After the release branch is pushed: opens the release PR, or updates its title and description.

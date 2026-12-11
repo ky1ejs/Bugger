@@ -69,23 +69,13 @@ jobs:
       issues: write
       pull-requests: write
     steps:
-      - name: Generate app token
-        id: app-token
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ secrets.KBOT_APP_ID }}
-          private-key: ${{ secrets.KBOT_APP_PRIVATE_KEY }}
-          # Without owner or repositories, the token covers this repository only.
-          permission-contents: write
-          permission-pull-requests: write
       - uses: actions/checkout@v6
         with:
           # On a push, the commit this run is for, so a release merged meanwhile is left to its own run.
           # Otherwise, main as it is now.
           ref: ${{ github.event_name == 'push' && github.sha || github.event.repository.default_branch }}
           fetch-depth: 0
-          # git push uses the app's token. A push with GitHub Actions' token would start no workflows.
-          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
       - name: Work out the next version
         id: plan
         uses: actions/github-script@v9
@@ -99,6 +89,18 @@ jobs:
               core.setOutput("plan", JSON.stringify(plan));
               core.setOutput("version", plan.version);
             }
+      # Only when there is a release to propose, so closing a release PR doesn't need the app.
+      - name: Generate app token
+        id: app-token
+        if: steps.plan.outputs.version
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.KBOT_APP_ID }}
+          private-key: ${{ secrets.KBOT_APP_PRIVATE_KEY }}
+          # Without owner or repositories, the token covers this repository only.
+          permission-contents: write
+          permission-pull-requests: write
+      # Pushed with the app's token: a push with GitHub Actions' token would start no workflows.
       - name: Push the release branch
         if: steps.plan.outputs.version
         env:
@@ -111,7 +113,7 @@ jobs:
           git config user.email "${user_id}+${APP_SLUG}[bot]@users.noreply.github.com"
           git switch -C release/next
           git commit --all --message "Release ${VERSION}"
-          git push --force origin release/next
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" release/next
       - name: Open or update the release PR
         if: steps.plan.outputs.version
         uses: actions/github-script@v9
