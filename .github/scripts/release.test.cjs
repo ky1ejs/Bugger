@@ -122,16 +122,22 @@ function scratchRepo() {
   git("init", "--quiet", "--initial-branch=main");
   git("config", "user.email", "test@example.com");
   git("config", "user.name", "Test");
-  const commit = (message, readmeVersion) => {
-    if (readmeVersion) fs.writeFileSync(path.join(dir, "README.md"), pinLine(readmeVersion));
+  const write = (file, text) => {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), text);
+  };
+  const commit = (message, readmeVersion, file) => {
+    if (readmeVersion) write("README.md", pinLine(readmeVersion));
+    if (file) write(file, message);
     git("add", "--all");
     git("commit", "--quiet", "--allow-empty", "--message", message);
     return git("rev-parse", "HEAD");
   };
   // Merges a branch holding one commit into main, as GitHub's merge button does.
-  const merge = (message, readmeVersion) => {
+  // Unless it sets the README's pin, the commit changes `file`, a file in the package by default.
+  const merge = (message, readmeVersion, file = readmeVersion ? undefined : `Sources/${message.replace(/\W/g, "-")}.swift`) => {
     git("switch", "--quiet", "-c", `branch-${message.replace(/\W/g, "-")}`);
-    const head = commit(`${message} (branch)`, readmeVersion);
+    const head = commit(`${message} (branch)`, readmeVersion, file);
     git("switch", "--quiet", "main");
     git("merge", "--quiet", "--no-ff", "--message", message, head);
     return git("rev-parse", "HEAD");
@@ -296,58 +302,56 @@ test("the release PR step stops when main already pins the untagged next version
   const repo = scratchRepo();
   repo.commit("beta", "2.0.0-beta.3");
   repo.git("tag", "v2.0.0-beta.3");
+  const fix = repo.merge("A fix");
   const releaseMerge = repo.merge("Release 2.0.0-beta.4", "2.0.0-beta.4");
 
-  const { github } = stubGitHub({ [releaseMerge]: pullFor(9) });
+  const { github } = stubGitHub({ [fix]: pullFor(8), [releaseMerge]: pullFor(9, { head: "release/next" }) });
   await assert.rejects(inRepo(repo, (exec) => release.prepareReleasePR({ github, context, core, exec })), /main already pins 2\.0\.0-beta\.4/);
 });
 
-test("opening the release PR labels it and runs Build and Test on the release branch", async () => {
-  const dispatched = [];
-  const { github, calls } = stubGitHub();
-  github.rest.actions = { createWorkflowDispatch: async (args) => dispatched.push([args.workflow_id, args.ref]) };
-  const plan = { pullNumber: null, version: "2.0.0", kind: "stable", dispatchedKind: "stable", title: "Release 2.0.0", body: "" };
-  const pull = await release.upsertReleasePR({ github, context }, plan);
-  assert.deepEqual(pull, { number: 99, url: "https://example.com/pull/99" });
-  assert.deepEqual(calls, [["createPull", "Release 2.0.0"], ["addLabels", 99, ["ignore-for-release"]], ["addLabels", 99, ["release-stable"]]]);
-  assert.deepEqual(dispatched, [["build.yml", "release/next"], ["test.yml", "release/next"]]);
+test("the release PR counts only changes to the package", async () => {
+  const repo = scratchRepo();
+  repo.commit("beta", "2.0.0-beta.3");
+  repo.git("tag", "v2.0.0-beta.3");
+  const ci = repo.merge("CI", undefined, ".github/workflows/build.yml");
+  const docs = repo.merge("Docs", undefined, "RELEASING.md");
+  const tests = repo.merge("Tests", undefined, "Tests/BuggerTests/ATest.swift");
+
+  const open = pullFor(27, { head: "release/next" });
+  delete open.merged_at;
+  const pulls = { [ci]: pullFor(26, { labels: ["breaking-change"] }), [docs]: pullFor(28), [tests]: pullFor(29) };
+  const { github, calls } = stubGitHub(pulls, [open]);
+  assert.equal(await inRepo(repo, (exec) => release.prepareReleasePR({ github, context, core, exec })), null);
+  assert.deepEqual(calls, [["createComment", 27], ["updatePull", 27, "closed"]]);
+
+  // With release-stable, the same history promotes the pre-release.
+  open.labels = [{ name: "release-stable" }];
+  const promotion = await inRepo(repo, (exec) => release.prepareReleasePR({ github, context, core, exec }));
+  assert.equal(promotion.version, "2.0.0");
+  assert.match(promotion.body, /No package changes since the latest tag/);
+
+  const manifest = repo.merge("Manifest", undefined, "Package.swift");
+  pulls[manifest] = pullFor(30);
+  open.labels = [];
+  const plan = await inRepo(repo, (exec) => release.prepareReleasePR({ github, context, core, exec }));
+  assert.equal(plan.version, "2.0.0-beta.4");
+  assert.match(plan.body, /#30 PR 30 \(patch\)/);
+  assert.doesNotMatch(plan.body, /#26|#28|#29/);
 });
 
-test("the app approves only the commit the run pushed, once", async () => {
-  const reviews = [];
-  const created = [];
-  const warnings = [];
-  const pull = { base: { ref: "main" }, head: { ref: "release/next", sha: "abc", repo: { full_name: "ky1ejs/Bugger" } } };
-  const github = { paginate: async () => reviews, rest: { pulls: { get: async () => ({ data: pull }) } } };
-  // Only the approver, with the app's token, may write.
-  const approver = { rest: { pulls: { createReview: async (args) => created.push([args.pull_number, args.commit_id, args.event]) } } };
-  const quietCore = { ...core, warning: (message) => warnings.push(message) };
-  const approve = (sha) =>
-    release.approveReleasePR({ github, context, core: quietCore }, { approver, pullNumber: 99, sha, appLogin: "bugger-ci[bot]", attempts: 2, delayMs: 1 });
+test("the app opens the release PR, and the job's own token labels it", async () => {
+  const { github, calls } = stubGitHub();
+  // Only the app's client opens or edits PRs here. The job's client only labels.
+  const app = { rest: { pulls: github.rest.pulls } };
+  github.rest.pulls = {};
+  const plan = { pullNumber: null, version: "2.0.0", kind: "stable", dispatchedKind: "stable", title: "Release 2.0.0", body: "" };
+  const pull = await release.upsertReleasePR({ github, context }, app, plan);
+  assert.deepEqual(pull, { number: 99, url: "https://example.com/pull/99" });
+  assert.deepEqual(calls, [["createPull", "Release 2.0.0"], ["addLabels", 99, ["ignore-for-release"]], ["addLabels", 99, ["release-stable"]]]);
 
-  await approve("abc");
-  assert.deepEqual(created, [[99, "abc", "APPROVE"]]);
-
-  // Another bot's approval doesn't count as the app's own.
-  reviews.push({ state: "APPROVED", commit_id: "def", user: { login: "other[bot]" } });
-  pull.head.sha = "def";
-  await approve("def");
-  assert.deepEqual(created[1], [99, "def", "APPROVE"]);
-
-  reviews.push({ state: "APPROVED", commit_id: "def", user: { login: "bugger-ci[bot]" } });
-  await approve("def");
-  assert.equal(created.length, 2);
-
-  // The PR moved on to a commit this run didn't push.
-  await approve("ghi");
-  assert.equal(created.length, 2);
-  assert.match(warnings[0], /not ghi/);
-
-  pull.base.ref = "other";
-  await assert.rejects(approve("def"), /isn't the release PR/);
-  pull.base.ref = "main";
-  pull.head.ref = "feature";
-  await assert.rejects(approve("def"), /isn't the release PR/);
+  calls.length = 0;
+  await release.upsertReleasePR({ github, context }, app, { ...plan, pullNumber: 27, dispatchedKind: "auto" });
+  assert.deepEqual(calls, [["updatePull", 27, "Release 2.0.0"]]);
 });
 
 test("admins' PRs are approved only when admins made every push since the branch was created", async () => {

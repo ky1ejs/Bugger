@@ -60,22 +60,32 @@ jobs:
     concurrency:
       group: release-pr
       cancel-in-progress: false
-    # Holds the app's secrets, and only main can use it. A manual run must be started on main.
+    # Holds the kbot app's secrets, and only main can use it. A manual run must be started on main.
     environment: kbot
+    # The job's own token reads, labels, and closes a release PR with nothing left to release.
+    # The app's token pushes the release branch and opens the PR, so the PR's checks run as on any other PR.
     permissions:
-      actions: write
-      contents: write
+      contents: read
       issues: write
       pull-requests: write
-    env:
-      KBOT_APP_ID: ${{ secrets.KBOT_APP_ID }}
     steps:
+      - name: Generate app token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.KBOT_APP_ID }}
+          private-key: ${{ secrets.KBOT_APP_PRIVATE_KEY }}
+          # Without owner or repositories, the token covers this repository only.
+          permission-contents: write
+          permission-pull-requests: write
       - uses: actions/checkout@v6
         with:
           # On a push, the commit this run is for, so a release merged meanwhile is left to its own run.
           # Otherwise, main as it is now.
           ref: ${{ github.event_name == 'push' && github.sha || github.event.repository.default_branch }}
           fetch-depth: 0
+          # git push uses the app's token. A push with GitHub Actions' token would start no workflows.
+          token: ${{ steps.app-token.outputs.token }}
       - name: Work out the next version
         id: plan
         uses: actions/github-script@v9
@@ -90,58 +100,26 @@ jobs:
               core.setOutput("version", plan.version);
             }
       - name: Push the release branch
-        id: push
         if: steps.plan.outputs.version
         env:
           VERSION: ${{ steps.plan.outputs.version }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          user_id=$(gh api "/users/${APP_SLUG}[bot]" --jq .id)
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${user_id}+${APP_SLUG}[bot]@users.noreply.github.com"
           git switch -C release/next
           git commit --all --message "Release ${VERSION}"
           git push --force origin release/next
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Open or update the release PR
-        id: pr
         if: steps.plan.outputs.version
         uses: actions/github-script@v9
         env:
           PLAN: ${{ steps.plan.outputs.plan }}
-        with:
-          script: |
-            const release = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/release.cjs`);
-            const pull = await release.upsertReleasePR({ github, context }, JSON.parse(process.env.PLAN));
-            core.setOutput("number", pull.number);
-            core.notice(`Release PR: ${pull.url}`);
-      # Approved by the same app as admins' PRs (see auto-approve.yml), so the release PR can auto-merge too.
-      - name: Generate app token
-        id: app-token
-        if: steps.pr.outputs.number && env.KBOT_APP_ID != ''
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ secrets.KBOT_APP_ID }}
-          private-key: ${{ secrets.KBOT_APP_PRIVATE_KEY }}
-          # Without owner or repositories, the token covers this repository only.
-          permission-pull-requests: write
-      - name: Approve the release PR
-        if: steps.app-token.outputs.token
-        uses: actions/github-script@v9
-        env:
-          PULL_NUMBER: ${{ steps.pr.outputs.number }}
-          SHA: ${{ steps.push.outputs.sha }}
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
-          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         with:
-          # The job's own token reads. The app's token only approves.
           script: |
             const release = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/release.cjs`);
-            await release.approveReleasePR(
-              { github, context, core },
-              {
-                approver: getOctokit(process.env.APP_TOKEN),
-                pullNumber: Number(process.env.PULL_NUMBER),
-                sha: process.env.SHA,
-                appLogin: `${process.env.APP_SLUG}[bot]`,
-              },
-            );
-
+            const pull = await release.upsertReleasePR({ github, context }, getOctokit(process.env.APP_TOKEN), JSON.parse(process.env.PLAN));
+            core.notice(`Release PR: ${pull.url}`);

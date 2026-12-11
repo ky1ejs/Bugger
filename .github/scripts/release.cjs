@@ -9,9 +9,10 @@
 const fs = require("node:fs");
 
 const RELEASE_BRANCH = "release/next";
-// Workflows run on the release branch after each update, so the release PR gets the same checks as any other.
-const CI_WORKFLOWS = ["build.yml", "test.yml"];
 const README_PATH = "README.md";
+// What an app that depends on Bugger gets. A commit that changes none of these, such as docs, tests, the demo app
+// or CI, releases nothing.
+const PACKAGE_PATHS = ["Package.swift", "Package.resolved", "Sources"];
 const DEFAULT_PRERELEASE_ID = "beta";
 
 // Labels on merged PRs that raise the bump above patch. They match the categories in .github/release.yml.
@@ -266,7 +267,7 @@ async function openReleasePR({ github, context }) {
   return data[0] ?? null;
 }
 
-// The PRs merged into main after `fromTag` up to `head`, read from main's first-parent history.
+// The PRs merged into main after `fromTag` up to `head` that change the package, read from main's first-parent history.
 // A commit pushed to main without a PR counts as a patch.
 async function changesSince({ github, context, exec }, fromTag, head = "HEAD") {
   const range = `${fromTag}..${head}`;
@@ -276,6 +277,8 @@ async function changesSince({ github, context, exec }, fromTag, head = "HEAD") {
   const pulls = new Map();
   const directCommits = [];
   for (const sha of shas) {
+    // Against its first parent, a merge commit shows everything its PR changed on main.
+    if (!(await gitOutput(exec, ["diff", "--name-only", `${sha}^1`, sha, "--", ...PACKAGE_PATHS]))) continue;
     const { data } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
       owner: context.repo.owner,
       repo: context.repo.repo,
@@ -316,7 +319,7 @@ function releasePRBody({ version, latestTag, kind, pulls, directCommits }) {
     for (const pull of pulls) lines.push(`- #${pull.number} ${pull.title} (${pull.bump})`);
     for (const commit of directCommits) lines.push(`- ${commit.sha.slice(0, 7)} ${commit.subject} (patch, pushed without a PR)`);
   } else {
-    lines.push("", "No changes since the latest tag: this promotes it to a stable release.");
+    lines.push("", "No package changes since the latest tag: this promotes it to a stable release.");
   }
 
   lines.push(
@@ -325,7 +328,7 @@ function releasePRBody({ version, latestTag, kind, pulls, directCommits }) {
     "",
     `- Add the \`${STABLE_LABEL}\` label to this PR to release a stable version, or \`${PRERELEASE_LABEL}\` for a pre-release. ${kind === "auto" ? "Neither is set, so a pre-release line continues and a stable line stays stable." : `\`${kind === "stable" ? STABLE_LABEL : PRERELEASE_LABEL}\` is set.`}`,
     `- A merged PR labelled \`${MAJOR_LABELS.join("` or `")}\` makes a major bump, and \`${MINOR_LABELS.join("` or `")}\` a minor one. Any other PR is a patch.`,
-    `- A merged PR labelled \`${IGNORE_LABEL}\` is left out.`,
+    `- A merged PR labelled \`${IGNORE_LABEL}\` is left out, and so is one that changes none of ${PACKAGE_PATHS.map((p) => `\`${p}\``).join(", ")}.`,
     "",
     "This PR is updated after every merge to main. See RELEASING.md.",
   );
@@ -396,13 +399,13 @@ async function prepareReleasePR({ github, context, core, exec }, dispatchedKind 
   const plan = await plannedVersion({ github, context, exec }, { head: "HEAD", kind });
   const { latestTag, pulls, directCommits, version } = plan;
   if (!version) {
-    core.info(`Nothing to release since ${latestTag}.`);
+    core.info(`The package hasn't changed since ${latestTag}. Nothing to release.`);
     if (pull) {
       await github.rest.issues.createComment({
         owner: context.repo.owner,
         repo: context.repo.repo,
         issue_number: pull.number,
-        body: `Closing: nothing has changed since \`${latestTag}\`.`,
+        body: `Closing: the package hasn't changed since \`${latestTag}\`.`,
       });
       await github.rest.pulls.update({ owner: context.repo.owner, repo: context.repo.repo, pull_number: pull.number, state: "closed" });
     }
@@ -427,14 +430,16 @@ async function prepareReleasePR({ github, context, core, exec }, dispatchedKind 
 }
 
 // After the release branch is pushed: opens the release PR, or updates its title and description.
-async function upsertReleasePR({ github, context }, plan) {
+// app, a client with the kbot app's token, opens it: a PR opened with GitHub Actions' token runs no workflows until
+// a maintainer approves them. github, with the job's own token, sets the labels, so labelling starts no workflow.
+async function upsertReleasePR({ github, context }, app, plan) {
   const owner = context.repo.owner;
   const repo = context.repo.repo;
   let pull;
   if (plan.pullNumber) {
-    ({ data: pull } = await github.rest.pulls.update({ owner, repo, pull_number: plan.pullNumber, title: plan.title, body: plan.body }));
+    ({ data: pull } = await app.rest.pulls.update({ owner, repo, pull_number: plan.pullNumber, title: plan.title, body: plan.body }));
   } else {
-    ({ data: pull } = await github.rest.pulls.create({
+    ({ data: pull } = await app.rest.pulls.create({
       owner,
       repo,
       head: RELEASE_BRANCH,
@@ -445,45 +450,7 @@ async function upsertReleasePR({ github, context }, plan) {
     await github.rest.issues.addLabels({ owner, repo, issue_number: pull.number, labels: [IGNORE_LABEL] });
   }
   if (plan.dispatchedKind !== "auto") await setKindLabel({ github, context }, pull, plan.dispatchedKind);
-
-  // A push made with GitHub Actions' token starts no workflows, so run Build and Test on the release branch
-  // by hand. Their checks land on the release PR's commit, where the required status checks look for them.
-  for (const workflow of CI_WORKFLOWS) {
-    await github.rest.actions.createWorkflowDispatch({ owner, repo, workflow_id: workflow, ref: RELEASE_BRANCH });
-  }
   return { number: pull.number, url: pull.html_url };
-}
-
-// Approves with approver, a client with a GitHub App's token: GitHub Actions opened the release PR, and can't
-// approve its own PR. github, with the job's own token, does the reads.
-// main dismisses approvals on push, so this approves each commit the Release workflow pushes, and only that commit.
-async function approveReleasePR({ github, context, core }, { approver, pullNumber, sha, appLogin, attempts = 10, delayMs = 3000 }) {
-  let pull;
-  for (let attempt = 1; ; attempt++) {
-    ({ data: pull } = await github.rest.pulls.get({ ...context.repo, pull_number: pullNumber }));
-    if (
-      pull.head.ref !== RELEASE_BRANCH ||
-      pull.head.repo.full_name !== `${context.repo.owner}/${context.repo.repo}` ||
-      pull.base.ref !== context.payload.repository.default_branch
-    ) {
-      throw new Error(`#${pullNumber} isn't the release PR.`);
-    }
-    if (pull.head.sha === sha) break;
-    // GitHub can take a moment to move the PR to a force-pushed commit.
-    if (attempt === attempts) {
-      core.warning(`The release PR is at ${pull.head.sha.slice(0, 7)}, not ${sha.slice(0, 7)}, which this run pushed. Not approving it.`);
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, delayMs));
-  }
-
-  const reviews = await github.paginate(github.rest.pulls.listReviews, { ...context.repo, pull_number: pullNumber });
-  if (reviews.some((review) => review.state === "APPROVED" && review.commit_id === sha && review.user.login === appLogin)) {
-    core.info("The release PR is already approved at this commit.");
-    return;
-  }
-  await approver.rest.pulls.createReview({ ...context.repo, pull_number: pullNumber, commit_id: sha, event: "APPROVE" });
-  core.notice(`Approved release PR #${pullNumber} at ${sha.slice(0, 7)}.`);
 }
 
 async function isAdmin(github, context, login) {
@@ -574,6 +541,5 @@ module.exports = {
   publish,
   prepareReleasePR,
   upsertReleasePR,
-  approveReleasePR,
   approveAdminPR,
 };
