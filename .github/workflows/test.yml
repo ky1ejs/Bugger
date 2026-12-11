@@ -5,8 +5,11 @@ on:
     branches: [ main ]
   push:
     branches: [ main ]
-  # The Release workflow runs this on the release branch, whose pushes start no workflows.
-  workflow_dispatch:
+
+# Read-only, whatever the repository's default: these run a PR's own code, and GitHub Actions can bypass the
+# tag ruleset. See RELEASING.md.
+permissions:
+  contents: read
 
 jobs:
   test-demo:

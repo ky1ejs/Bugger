@@ -3,7 +3,7 @@ name: Auto-approve
 # main needs one approval. This approves PRs from repository admins, so they can auto-merge once the
 # required checks pass. Everyone else's PRs still need an admin's review. See RELEASING.md.
 #
-# The approval comes from a GitHub App whose ID and key are secrets of the kbot environment, which only
+# The approval comes from a GitHub App whose ID and key are secrets of the kylejs-bot environment, which only
 # main can use. So no workflow on another branch can mint the app's token and approve its own PR.
 # pull_request_target runs this file as it is on main, never a PR's copy, and it checks out only main.
 # Without the secrets, this approves nothing.
@@ -15,27 +15,27 @@ permissions: {}
 
 jobs:
   approve:
-    # Only PRs into the default branch from this repository. The kbot environment only lets main's workflows
+    # Only PRs into the default branch from this repository. The kylejs-bot environment only lets main's workflows
     # run, so a PR into another branch would fail here, and a fork's PR is never approved.
     if: >-
       github.event.pull_request.base.ref == github.event.repository.default_branch &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    environment: kbot
+    environment: kylejs-bot
     # The job's own token does the reads. The app's token only approves.
     permissions:
       contents: read
       pull-requests: read
     env:
-      KBOT_APP_ID: ${{ secrets.KBOT_APP_ID }}
+      KYLEJS_BOT_APP_ID: ${{ secrets.KYLEJS_BOT_APP_ID }}
     steps:
       - name: Generate app token
         id: app-token
-        if: env.KBOT_APP_ID != ''
+        if: env.KYLEJS_BOT_APP_ID != ''
         uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ secrets.KBOT_APP_ID }}
-          private-key: ${{ secrets.KBOT_APP_PRIVATE_KEY }}
+          app-id: ${{ secrets.KYLEJS_BOT_APP_ID }}
+          private-key: ${{ secrets.KYLEJS_BOT_APP_PRIVATE_KEY }}
           # Without owner or repositories, the token covers this repository only.
           permission-pull-requests: write
       - uses: actions/checkout@v6
