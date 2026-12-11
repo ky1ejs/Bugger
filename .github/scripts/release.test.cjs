@@ -368,6 +368,17 @@ test("the release PR is left alone when it already proposes the same release", a
   assert.equal(release.readmePin(fs.readFileSync(path.join(repo.dir, "README.md"), "utf8")), "2.0.0-beta.3");
   assert.deepEqual(calls, []);
 
+  // A merge that adds to the release changes the description, so it pushes.
+  const fix2 = repo.merge("Another fix");
+  const pullsFix2 = pullFor(33);
+  github.rest.repos.listPullRequestsAssociatedWithCommit = async ({ commit_sha }) => ({
+    data: commit_sha === fix ? [pullFor(26)] : commit_sha === fix2 ? [pullsFix2] : [],
+  });
+  const grown = await inRepo(repo, (exec) => release.prepareReleasePR({ github, context: onPush, core, exec }));
+  assert.equal(grown.version, "2.0.0-beta.4");
+  assert.match(grown.body, /#33 PR 33/);
+  repo.git("checkout", "--quiet", "README.md");
+
   // A manual run rebuilds the release branch all the same.
   const manual = await inRepo(repo, (exec) => release.prepareReleasePR({ github, context: { ...context, eventName: "workflow_dispatch" }, core, exec }));
   assert.equal(manual.version, "2.0.0-beta.4");
