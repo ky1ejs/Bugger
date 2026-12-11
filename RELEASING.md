@@ -59,10 +59,10 @@ Each run asks for a token for this repository alone. Its ID and private key are 
 The key is shared, so anyone who reads it from one repository could approve PRs, push to any branch a ruleset doesn't protect, and run a PR's checks, in every repository kylejs-bot is installed on. So install it only on repositories that have all of these:
 
 - A `main` that needs a reviewed PR that only admins can bypass, with the approval required after the most recent push. Without that, a leaked key could push to any open PR and approve it itself.
-- A tag ruleset on `v*` tags that blocks creating, updating and deleting them, with a bypass only for admins and the GitHub Actions app. The Release workflow creates release tags with GitHub Actions' own token.
+- A tag ruleset on all tags that blocks creating, updating and deleting them, with a bypass only for admins and the GitHub Actions app. SwiftPM reads a tag with or without the `v` as a version, so `v*` alone isn't enough. The Release workflow creates release tags with GitHub Actions' own token.
 - Read-only default workflow permissions, and every workflow that runs a PR's code asking for no write access, so a PR's checks can't use the GitHub Actions bypass to create a tag.
 
-With all three, a leaked key can't get a change onto `main` without an admin's approval, or create or move a version tag.
+With all three, a leaked key can't create or move a tag, or approve its own push. It can still approve and merge a PR from a fork, because the fork's owner made that PR's push. So treat the key like the password of a collaborator with write access.
 
 Keep the key only in environments limited to `main`. If it leaks, delete it in the app's settings and set a new one everywhere.
 
@@ -73,6 +73,6 @@ The Release workflow uses the `kylejs-bot` environment, so a manual run must be 
 - The `main` ruleset requires the four checks above, and approval of the most recent reviewable push.
 - kylejs-bot has read and write access to contents and pull requests, no access to workflows, and is installed on this repository.
 - Default workflow permissions are read-only.
-- A tag ruleset blocks creating, updating and deleting `v*` tags, with a bypass for admins and the GitHub Actions app.
+- A tag ruleset blocks creating, updating and deleting all tags, with a bypass for admins and the GitHub Actions app.
 - The repository setting "Allow GitHub Actions to create and approve pull requests" is off. Nothing here needs it, and with it on, any workflow could approve a PR with GitHub Actions' own token.
 - If a release PR merges before the workflow has updated it for the newest merge, and its version is now wrong, the workflow tags nothing and opens a new release PR with the right version.
