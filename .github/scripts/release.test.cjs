@@ -363,9 +363,14 @@ test("the release PR is left alone when it already proposes the same release", a
   Object.assign(open, { title: plan.title, body: plan.body });
   repo.git("checkout", "--quiet", "README.md");
   repo.merge("Docs", undefined, "RELEASING.md");
-  assert.equal(await inRepo(repo, (exec) => release.prepareReleasePR({ github, context, core, exec })), null);
+  const onPush = { ...context, eventName: "push" };
+  assert.equal(await inRepo(repo, (exec) => release.prepareReleasePR({ github, context: onPush, core, exec })), null);
   assert.equal(release.readmePin(fs.readFileSync(path.join(repo.dir, "README.md"), "utf8")), "2.0.0-beta.3");
   assert.deepEqual(calls, []);
+
+  // A manual run rebuilds the release branch all the same.
+  const manual = await inRepo(repo, (exec) => release.prepareReleasePR({ github, context: { ...context, eventName: "workflow_dispatch" }, core, exec }));
+  assert.equal(manual.version, "2.0.0-beta.4");
 });
 
 test("the app opens the release PR, and the job's own token labels it", async () => {
@@ -416,7 +421,7 @@ test("admins' PRs are approved only when admins made every push since the branch
   const approve = () =>
     release.approveAdminPR(
       { github, context: { ...context, payload }, core: { ...core, warning: (message) => warnings.push(message) } },
-      { approver, appLogin: "kbot[bot]", attempts: 2, delayMs: 1 },
+      { approver, appLogin: "kylejs-bot[bot]", attempts: 2, delayMs: 1 },
     );
   const push = (after, login, activity_type = "push") => ({ after, activity_type, actor: login ? { login } : null });
 
@@ -447,7 +452,7 @@ test("admins' PRs are approved only when admins made every push since the branch
   await approve();
   assert.deepEqual(created, [[7, "c"]]);
 
-  reviews.push({ state: "APPROVED", commit_id: "c", user: { login: "kbot[bot]" } });
+  reviews.push({ state: "APPROVED", commit_id: "c", user: { login: "kylejs-bot[bot]" } });
   await approve();
   assert.equal(created.length, 1);
   reviews.length = 0;

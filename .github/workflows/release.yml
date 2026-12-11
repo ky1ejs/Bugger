@@ -60,8 +60,8 @@ jobs:
     concurrency:
       group: release-pr
       cancel-in-progress: false
-    # Holds the kbot app's secrets, and only main can use it. A manual run must be started on main.
-    environment: kbot
+    # Holds the kylejs-bot app's secrets, and only main can use it. A manual run must be started on main.
+    environment: kylejs-bot
     # The job's own token reads, labels, and closes a release PR with nothing left to release.
     # The app's token pushes the release branch and opens the PR, so the PR's checks run as on any other PR.
     permissions:
@@ -95,8 +95,8 @@ jobs:
         if: steps.plan.outputs.version
         uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ secrets.KBOT_APP_ID }}
-          private-key: ${{ secrets.KBOT_APP_PRIVATE_KEY }}
+          app-id: ${{ secrets.KYLEJS_BOT_APP_ID }}
+          private-key: ${{ secrets.KYLEJS_BOT_APP_PRIVATE_KEY }}
           # Without owner or repositories, the token covers this repository only.
           permission-contents: write
           permission-pull-requests: write

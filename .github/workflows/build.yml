@@ -6,6 +6,11 @@ on:
   push:
     branches: [ main ]
 
+# Read-only, whatever the repository's default: these run a PR's own code, and GitHub Actions can bypass the
+# v* tag ruleset. See RELEASING.md.
+permissions:
+  contents: read
+
 # Without pipefail, a failed xcodebuild piped into xcbeautify would pass the step.
 defaults:
   run:

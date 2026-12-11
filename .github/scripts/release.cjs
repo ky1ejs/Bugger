@@ -419,9 +419,10 @@ async function prepareReleasePR({ github, context, core, exec }, dispatchedKind 
   }
   const title = `Release ${formatVersion(version)}`;
   const body = releasePRBody({ version, latestTag, kind, pulls, directCommits });
-  // A push to the release branch dismisses the approval that decides the release, so push only when the
-  // release changes. A merge that changes nothing released, such as docs, leaves the PR as it is.
-  if (pull && pull.title === title && pull.body === body) {
+  // A push to the release branch dismisses the approval that decides the release, so a merge to main pushes only
+  // when the release changes: one that changes nothing released, such as docs, leaves the PR as it is.
+  // A manual run or a label change always rebuilds the release branch from main.
+  if (context.eventName === "push" && pull && pull.title === title && pull.body === body) {
     core.info(`Release PR #${pull.number} already proposes ${formatVersion(version)} with these changes.`);
     return null;
   }
@@ -431,7 +432,7 @@ async function prepareReleasePR({ github, context, core, exec }, dispatchedKind 
 }
 
 // After the release branch is pushed: opens the release PR, or updates its title and description.
-// app, a client with the kbot app's token, opens it: a PR opened with GitHub Actions' token runs no workflows until
+// app, a client with the kylejs-bot app's token, opens it: a PR opened with GitHub Actions' token runs no workflows until
 // a maintainer approves them. github, with the job's own token, sets the labels, so labelling starts no workflow.
 async function upsertReleasePR({ github, context }, app, plan) {
   const owner = context.repo.owner;
