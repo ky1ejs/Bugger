@@ -7,10 +7,12 @@ name: Release
 on:
   push:
     branches: [ main ]
-  # Changing the release-stable or release-prerelease label on the release PR recomputes its version.
-  # pull_request_target runs this file as it is on main, not the release branch's copy.
-  pull_request_target:
-    types: [ labeled, unlabeled ]
+  # A change to the release PR, such as its release-stable or release-prerelease label, recomputes its version.
+  # workflow_run runs this file as it is on main, not the release branch's copy.
+  workflow_run:
+    workflows: [ PR events ]
+    types: [ completed ]
+    branches: [ release/next ]
   workflow_dispatch:
     inputs:
       kind:
@@ -47,14 +49,13 @@ jobs:
     needs: publish
     # Runs after publish on a push, so a release just tagged isn't proposed again. When publish refuses a
     # release PR that merged out of date, this proposes the right version. A cancelled publish means a newer run is queued.
-    # On a label change, only for the release PR, which is never from a fork.
+    # After a PR event, only for the release PR, which is never from a fork.
     if: >-
       !cancelled() && needs.publish.result != 'cancelled' &&
-      (github.event_name != 'pull_request_target' ||
-        (github.event.pull_request.head.ref == 'release/next' &&
-         github.event.pull_request.head.repo.full_name == github.repository &&
-         github.event.pull_request.base.ref == github.event.repository.default_branch &&
-         (github.event.label.name == 'release-stable' || github.event.label.name == 'release-prerelease')))
+      (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.event == 'pull_request' &&
+         github.event.workflow_run.head_branch == 'release/next' &&
+         github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     # Runs queue rather than overlap, so two never push the release branch at once.
     concurrency:
@@ -95,7 +96,7 @@ jobs:
         if: steps.plan.outputs.version
         uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ secrets.KYLEJS_BOT_APP_ID }}
+          client-id: ${{ vars.KYLEJS_BOT_CLIENT_ID }}
           private-key: ${{ secrets.KYLEJS_BOT_APP_PRIVATE_KEY }}
           # Without owner or repositories, the token covers this repository only.
           permission-contents: write
