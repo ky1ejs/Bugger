@@ -46,6 +46,29 @@ final class HTTPReportSubmitterTests: XCTestCase {
         XCTAssertEqual(parts[2].body, Data("second".utf8))
     }
 
+    func testLogPartIsUTF8PlainTextAndImagesKeepTheirType() async throws {
+        let package = try await makePackage(attachments: [
+            BugReportAttachment(data: Data([1]), mimeType: "image/jpeg", filename: "screenshot.jpg"),
+            BugReportAttachment(data: Data("launched\n".utf8), mimeType: "text/plain", filename: "logs.txt"),
+        ])
+        StubProtocol.respond(status: 200)
+
+        try await makeSubmitter().submit(package)
+
+        let contentType = try XCTUnwrap(StubProtocol.lastRequest?.value(forHTTPHeaderField: "Content-Type"))
+        let boundary = try XCTUnwrap(contentType.components(separatedBy: "boundary=").last)
+        let parts = try parseMultipart(XCTUnwrap(StubProtocol.lastBody), boundary: boundary)
+        XCTAssertEqual(parts.map(\.filename), ["report.json", "screenshot.jpg", "logs.txt"])
+        XCTAssertEqual(parts[1].contentType, "image/jpeg")
+        XCTAssertEqual(parts[2].name, "attachment")
+        XCTAssertEqual(parts[2].contentType, "text/plain; charset=utf-8")
+        XCTAssertEqual(parts[2].body, Data("launched\n".utf8))
+        // The JSON lists the plain type, without parameters.
+        let payload = try JSONDecoder.iso8601.decode(BugReportJSONPayload.self, from: package.payload)
+        XCTAssertEqual(payload.attachments.map(\.mimeType), ["image/jpeg", "text/plain"])
+        XCTAssertEqual(payload.attachments.map(\.filename), ["screenshot.jpg", "logs.txt"])
+    }
+
     func testFilenamesInPayloadMatchUploadedParts() async throws {
         let package = try await makePackage(attachments: [
             BugReportAttachment(data: Data([1]), mimeType: "image/png", filename: "a.png"),

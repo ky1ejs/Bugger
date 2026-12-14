@@ -3,7 +3,8 @@ import Foundation
 /// Sends each report to your server as one `multipart/form-data` POST.
 ///
 /// The request has one part named `report`, holding the JSON payload (`application/json`),
-/// then one part named `attachment` per attachment file, with its filename and MIME type.
+/// then one part named `attachment` per attachment file, with its filename and MIME type
+/// (`text/plain; charset=utf-8` for plain text, such as the app's logs).
 /// The payload's `attachments` list names each file by `filename`, which is unique within a
 /// report. See "Sending reports to your server" in the README for the full format.
 ///
@@ -95,7 +96,7 @@ public struct HTTPReportSubmitter: ReportSubmitting {
             try write(
                 "Content-Disposition: form-data; name=\"attachment\"; filename=\"\(quoted(attachment.filename))\"\r\n"
             )
-            try write("Content-Type: \(headerSafe(attachment.mimeType))\r\n\r\n")
+            try write("Content-Type: \(headerSafe(partContentType(for: attachment.mimeType)))\r\n\r\n")
             let input = try FileHandle(forReadingFrom: attachment.fileURL)
             defer { try? input.close() }
             while let chunk = try input.read(upToCount: 1 << 20), !chunk.isEmpty {
@@ -105,6 +106,12 @@ public struct HTTPReportSubmitter: ReportSubmitting {
         }
 
         try write("--\(boundary)--\r\n")
+    }
+
+    /// The part's `Content-Type`. Bugger's plain text, the app's logs, is UTF-8, so it says so;
+    /// other types, such as images, are sent as they are.
+    private static func partContentType(for mimeType: String) -> String {
+        mimeType.lowercased() == "text/plain" ? "text/plain; charset=utf-8" : mimeType
     }
 
     /// Escapes a value for a quoted header parameter.

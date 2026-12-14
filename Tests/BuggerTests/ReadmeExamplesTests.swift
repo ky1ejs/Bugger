@@ -1,3 +1,4 @@
+import OSLog
 import SwiftUI
 import XCTest
 import Bugger
@@ -52,6 +53,47 @@ final class ReadmeExamplesTests: XCTestCase {
             )
         )
         _ = DefaultBugReporterProvider(including: [.identifierForVendor, .deviceName])
+    }
+
+    func testLogs() {
+        _ = Bugger(
+            deviceInfoProvider: DefaultDeviceInfoProvider(),
+            screenshotProvider: nil,
+            logProvider: LogProvider {
+                try await AppLog.shared.recentLines()
+            },
+            packer: JSONReportPacker(),
+            submitter: HTTPReportSubmitter(url: URL(string: "https://api.example.com/bug-reports")!)
+        )
+        _ = Bugger(
+            deviceInfoProvider: DefaultDeviceInfoProvider(),
+            screenshotProvider: nil,
+            logProvider: RecentOSLogProvider(),
+            maxLogBytes: 256 * 1024,
+            packer: JSONReportPacker(),
+            submitter: NoopReportSubmitter()
+        )
+    }
+}
+
+/// Stands in for an app's own log store.
+private actor AppLog {
+    static let shared = AppLog()
+
+    func recentLines() throws -> String {
+        "10:11:40 [Settings] Save tapped"
+    }
+}
+
+private struct RecentOSLogProvider: LogProviding {
+    func collectLogs() async throws -> String? {
+        let store = try OSLogStore(scope: .currentProcessIdentifier)
+        let start = store.position(date: Date().addingTimeInterval(-15 * 60))
+        return try store.getEntries(at: start)
+            .compactMap { $0 as? OSLogEntryLog }
+            .filter { $0.subsystem == "com.example.myapp" }
+            .map { "\($0.date.formatted(.iso8601)) [\($0.category)] \($0.composedMessage)" }
+            .joined(separator: "\n")
     }
 }
 

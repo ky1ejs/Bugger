@@ -60,6 +60,23 @@ final class JSONReportPackerTests: XCTestCase {
         XCTAssertEqual(JSONReportPacker.uniqueFilename("log-2", usedFilenames: &used), "log-2-2")
     }
 
+    func testLogAttachmentIsListedAsPlainText() async throws {
+        let log = BugReportAttachment(data: Data("launched".utf8), mimeType: "text/plain", filename: "logs.txt")
+
+        let package = try await JSONReportPacker(destinationDirectory: directory).pack(makeReport([log]))
+
+        let file = try XCTUnwrap(package.attachments.first)
+        XCTAssertEqual(file.filename, "logs.txt")
+        XCTAssertEqual(file.mimeType, "text/plain")
+        XCTAssertEqual(try Data(contentsOf: file.fileURL), Data("launched".utf8))
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let payload = try decoder.decode(BugReportJSONPayload.self, from: package.payload)
+        XCTAssertEqual(payload.attachments.map(\.filename), ["logs.txt"])
+        XCTAssertEqual(payload.attachments.map(\.mimeType), ["text/plain"])
+        XCTAssertEqual(payload.attachments.map(\.id), [log.id])
+    }
+
     private func makeReport(_ attachments: [BugReportAttachment]) -> BugReport {
         BugReport(
             description: "Test",

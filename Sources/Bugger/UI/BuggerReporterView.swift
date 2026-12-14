@@ -68,9 +68,21 @@ private struct BuggerReporterForm: View {
                     BuggerScreenshotCarousel(viewModel: screenshots)
                 }
             }
+            if viewModel.logs.log != nil {
+                Section {
+                    BuggerLogsRows(viewModel: viewModel.logs)
+                } header: {
+                    Text(viewModel.logs.sectionTitle)
+                } footer: {
+                    Text("Messages the app recorded, to help find the problem. Read them, or leave them out, before you submit.")
+                }
+            }
         }
         .task {
             await viewModel.loadCategoriesIfNeeded()
+        }
+        .task {
+            await viewModel.logs.loadIfNeeded()
         }
         .onChange(of: viewModel.isSubmitting, initial: true) { _, isSubmitting in
             session?.isSubmitting = isSubmitting
@@ -129,6 +141,7 @@ final class BuggerReporterViewModel {
     let categories: BuggerCategorySelectionViewModel?
     let screenshots: BuggerScreenshotCarouselViewModel?
     let speech: BuggerComposerSpeechInputViewModel?
+    let logs: BuggerLogsViewModel
 
     init(
         bugger: Bugger,
@@ -140,6 +153,7 @@ final class BuggerReporterViewModel {
         self.bugger = bugger
         self.onSubmit = onSubmit
         self.categories = BuggerCategorySelectionViewModel(bugger: bugger)
+        self.logs = BuggerLogsViewModel(bugger: bugger)
         if screenshotSource != nil || !screenshots.isEmpty {
             self.screenshots = BuggerScreenshotCarouselViewModel(
                 source: screenshotSource ?? .attachedOnly,
@@ -168,6 +182,7 @@ final class BuggerReporterViewModel {
         if let screenshots {
             providers.append(screenshots)
         }
+        providers.append(logs)
         return providers
     }
 
