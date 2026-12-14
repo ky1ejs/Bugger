@@ -168,7 +168,11 @@ let bugger = Bugger(
 )
 ```
 
-Bugger asks for the logs when the report opens, off the main actor, so the reporter sees them before submitting. An "App logs" section shows their size, a "View Logs" button that shows the text, and an "Include app logs" switch, which is on. Turning it off sends the report without them. If the provider returns `nil` or empty text, or throws, the report has no logs and no section. Logs still loading when the reporter submits aren't sent, because the reporter hasn't seen them.
+Bugger asks for the logs when the report opens, off the main actor, so the reporter sees them before submitting. An "App logs" section shows "Collecting…" while the provider runs, then the logs' size, a "View Logs" button that shows the text, and an "Include app logs" switch, which is on. Turning it off sends the report without them. VoiceOver announces when the logs are ready, or that there are none.
+
+While the logs are still being collected and the switch is on, Submit waits for them and says so, so the report never leaves out logs the reporter expected or sends logs they haven't seen. Turning the switch off submits straight away without them. If the provider returns `nil` or blank text, the section says the app has no logs to include; if it throws, it says they couldn't be collected. Either way the report is sent without logs.
+
+Bugger asks once per report. Closing the report cancels the provider's task, so a slow provider should check for cancellation, for example with `try Task.checkCancellation()` between steps.
 
 Bugger doesn't read or redact the logs. Leave out personal data, such as tokens, email addresses and message text, before returning them, and say in your privacy policy that reports can include logs.
 
@@ -178,7 +182,7 @@ Reports keep logs small: `maxLogBytes` (1 MiB, 1,048,576 bytes, by default) caps
 [Earlier log lines were left out to keep the report small.]
 ```
 
-NUL characters are removed. To send less, pass a smaller cap, for example `Bugger(..., logProvider: provider, maxLogBytes: 256 * 1024, ...)`.
+Bugger replaces characters that could mislead someone who reads the log in a terminal with U+FFFD (`�`), before the reporter sees it: C0 control characters other than tab, line feed and carriage return (so NUL and the escape character too), DEL (U+007F), and the bidi overrides and isolates (U+202A to U+202E and U+2066 to U+2069). The cap counts the 3 bytes each replacement takes. To send less, pass a smaller cap, for example `Bugger(..., logProvider: provider, maxLogBytes: 256 * 1024, ...)`.
 
 If your app logs with `Logger` from `os`, it can read its own recent entries back with `OSLogStore`:
 
@@ -274,7 +278,7 @@ Content-Type: text/plain; charset=utf-8
 --Bugger-<uuid>--
 ```
 
-There is one `attachment` part per file, possibly none. Screenshots are `image/png` or `image/jpeg`. The app's logs, if it supplies them and the reporter leaves them in, are one more part, after the screenshots: `logs.txt`, UTF-8 text with no NUL characters, at most `maxLogBytes`. Servers should accept `text/plain` as well as images; a server that accepts only images rejects a report that has logs. The report JSON:
+There is one `attachment` part per file, possibly none. Screenshots are `image/png` or `image/jpeg`. The app's logs, if it supplies them and the reporter leaves them in, are one more part: `logs.txt`, labelled `text/plain; charset=utf-8`, UTF-8 text with the characters listed in "Logs" replaced, at most `maxLogBytes`. Find it by its filename or type, not its position: it comes after the screenshots in the report, but screenshots from a `ScreenshotProviding` come after it. Other attachments keep the `Content-Type` they were given. Servers should accept `text/plain` as well as images; a server that accepts only images rejects a report that has logs. The report JSON:
 
 ```json
 {

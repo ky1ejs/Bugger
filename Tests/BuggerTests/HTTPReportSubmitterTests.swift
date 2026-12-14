@@ -47,9 +47,18 @@ final class HTTPReportSubmitterTests: XCTestCase {
     }
 
     func testLogPartIsUTF8PlainTextAndImagesKeepTheirType() async throws {
+        let bugger = Bugger(
+            deviceInfoProvider: DefaultDeviceInfoProvider(),
+            screenshotProvider: nil,
+            logProvider: LogProvider { "launched\n" },
+            packer: JSONReportPacker(),
+            submitter: NoopReportSubmitter()
+        )
+        let collected = try await bugger.collectLogs()
+        let log = try XCTUnwrap(collected)
         let package = try await makePackage(attachments: [
             BugReportAttachment(data: Data([1]), mimeType: "image/jpeg", filename: "screenshot.jpg"),
-            BugReportAttachment(data: Data("launched\n".utf8), mimeType: "text/plain", filename: "logs.txt"),
+            log,
         ])
         StubProtocol.respond(status: 200)
 
@@ -67,6 +76,24 @@ final class HTTPReportSubmitterTests: XCTestCase {
         let payload = try JSONDecoder.iso8601.decode(BugReportJSONPayload.self, from: package.payload)
         XCTAssertEqual(payload.attachments.map(\.mimeType), ["image/jpeg", "text/plain"])
         XCTAssertEqual(payload.attachments.map(\.filename), ["screenshot.jpg", "logs.txt"])
+    }
+
+    func testTheAppsOwnPlainTextKeepsItsTypeAsIn2_0_0() async throws {
+        // A host's own text attachment, with no log provider, is labelled with its own type only.
+        let package = try await makePackage(attachments: [
+            BugReportAttachment(data: Data("notes".utf8), mimeType: "text/plain", filename: "notes.txt"),
+            BugReportAttachment(data: Data("latin".utf8), mimeType: "text/plain; charset=iso-8859-1", filename: "latin.txt"),
+        ])
+        StubProtocol.respond(status: 200)
+
+        try await makeSubmitter().submit(package)
+
+        let contentType = try XCTUnwrap(StubProtocol.lastRequest?.value(forHTTPHeaderField: "Content-Type"))
+        let boundary = try XCTUnwrap(contentType.components(separatedBy: "boundary=").last)
+        let parts = try parseMultipart(XCTUnwrap(StubProtocol.lastBody), boundary: boundary)
+        XCTAssertEqual(parts.map(\.filename), ["report.json", "notes.txt", "latin.txt"])
+        XCTAssertEqual(parts[1].contentType, "text/plain")
+        XCTAssertEqual(parts[2].contentType, "text/plain; charset=iso-8859-1")
     }
 
     func testFilenamesInPayloadMatchUploadedParts() async throws {

@@ -5,6 +5,13 @@ public struct BugReportAttachment: Codable, Sendable, Identifiable {
     public let data: Data
     public let mimeType: String
     public let filename: String?
+    /// The multipart part's `Content-Type`, when it says more than `mimeType`. Set only on the
+    /// log `Bugger.collectLogs()` makes, so the app's own attachments are sent as in 2.0.0.
+    var partContentType: String? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case id, data, mimeType, filename
+    }
 
     public init(
         id: UUID = UUID(),

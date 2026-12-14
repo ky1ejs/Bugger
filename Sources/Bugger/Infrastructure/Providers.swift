@@ -40,8 +40,10 @@ public protocol ScreenshotProviding: Sendable {
 /// them, so leave out personal data, such as tokens, email addresses or message text, before
 /// returning them.
 ///
-/// Return `nil`, or an empty string, when there are no logs. If it throws, the report opens
-/// without logs.
+/// Return `nil`, or an empty string, when there are no logs. If it throws, the report is sent
+/// without logs. Closing the report cancels the task that runs it, so a slow provider should
+/// check for cancellation. Bugger replaces control and bidi characters in what it returns with
+/// U+FFFD before the reporter sees it (see "Logs" in the README).
 public protocol LogProviding: Sendable {
     func collectLogs() async throws -> String?
 }

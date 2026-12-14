@@ -26,7 +26,7 @@ final class BuggerLogTrimmingTests: XCTestCase {
     func testCutNeverSplitsAMultiByteCharacter() throws {
         // Each "é" is 2 bytes and each "😀" 4, so most cut points fall inside a character.
         let line = String(repeating: "\u{E9}\u{1F600}", count: 50)
-        for budget in 1...40 {
+        for budget in 4...40 {
             let maxBytes = notice.utf8.count + 1 + budget
 
             let trimmed = try XCTUnwrap(BuggerLogTrimming.trim(line, maxBytes: maxBytes), "budget \(budget)")
@@ -50,18 +50,69 @@ final class BuggerLogTrimmingTests: XCTestCase {
         XCTAssertFalse(trimmed.contains("short"))
     }
 
-    func testEmptyBlankOrNULOnlyLogsAreDropped() {
+    func testEmptyOrBlankLogsAreDropped() {
         XCTAssertNil(BuggerLogTrimming.trim("", maxBytes: 100))
         XCTAssertNil(BuggerLogTrimming.trim(" \n\t\n", maxBytes: 100))
-        XCTAssertNil(BuggerLogTrimming.trim("\0\0", maxBytes: 100))
     }
 
-    func testNULCharactersAreRemoved() {
-        XCTAssertEqual(BuggerLogTrimming.trim("a\0b\n", maxBytes: 100), "ab\n")
+    func testUnsafeCharactersAreReplaced() {
+        // NUL, other C0 controls, DEL and the bidi overrides and isolates; tab, LF and CR stay.
+        let unsafe = "\0\u{1}\u{8}\u{B}\u{C}\u{E}\u{1B}\u{1F}\u{7F}\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}"
+        let logs = "a\(unsafe)b\tc\r\nd"
+
+        let trimmed = BuggerLogTrimming.trim(logs, maxBytes: 1_000)
+
+        XCTAssertEqual(trimmed, "a" + String(repeating: "\u{FFFD}", count: unsafe.unicodeScalars.count) + "b\tc\r\nd")
+        XCTAssertEqual(BuggerLogTrimming.trim("\0\0", maxBytes: 100), "\u{FFFD}\u{FFFD}")
+        // Characters next to the unsafe ranges are kept.
+        XCTAssertEqual(BuggerLogTrimming.trim("\u{80}\u{2029}\u{202F}\u{2065}\u{206A}", maxBytes: 100), "\u{80}\u{2029}\u{202F}\u{2065}\u{206A}")
+    }
+
+    func testTheCapCountsReplacedCharactersAsSent() throws {
+        // Each ESC is 1 byte but is sent as U+FFFD, 3 bytes, so a log that fits before replacement doesn't after it.
+        let logs = (1...50).map { "\u{1B}[31mline \($0)" }.joined(separator: "\n")
+        let maxBytes = logs.utf8.count
+
+        let trimmed = try XCTUnwrap(BuggerLogTrimming.trim(logs, maxBytes: maxBytes))
+
+        XCTAssertLessThanOrEqual(trimmed.utf8.count, maxBytes)
+        XCTAssertTrue(trimmed.hasPrefix("\(notice)\n"))
+        XCTAssertTrue(trimmed.hasSuffix("\u{FFFD}[31mline 50"))
+        XCTAssertFalse(trimmed.contains("\u{1B}"))
     }
 
     func testCapTooSmallForTheNoticeDropsTheLog() {
         XCTAssertNil(BuggerLogTrimming.trim(String(repeating: "x", count: 100), maxBytes: 10))
+    }
+
+    func testCapTooSmallForTheNewestCharacterDropsTheLog() {
+        // Room for the notice and 3 bytes, but the newest character is 4: the notice alone isn't sent.
+        let logs = String(repeating: "x", count: 100) + "\u{1F600}"
+        for budget in 0...3 {
+            XCTAssertNil(BuggerLogTrimming.trim(logs, maxBytes: notice.utf8.count + 1 + budget), "budget \(budget)")
+        }
+    }
+
+    func testCutThatKeepsOnlyBlankTextDropsTheLog() {
+        let logs = String(repeating: "x", count: 100) + "\n   "
+
+        XCTAssertNil(BuggerLogTrimming.trim(logs, maxBytes: notice.utf8.count + 1 + 3))
+    }
+
+    func testLargeLogKeepsTheNewestLinesWithinTheCap() throws {
+        let line = "2026-12-14T10:11:41Z [Network] GET /settings 200 in 120 ms"
+        let logs = String(repeating: line + "\n", count: 300_000) + "newest"
+        let maxBytes = 1_048_576
+        XCTAssertGreaterThan(logs.utf8.count, 16 * maxBytes)
+
+        let trimmed = try XCTUnwrap(BuggerLogTrimming.trim(logs, maxBytes: maxBytes))
+
+        XCTAssertLessThanOrEqual(trimmed.utf8.count, maxBytes)
+        XCTAssertGreaterThan(trimmed.utf8.count, maxBytes - line.utf8.count - 1)
+        var lines = trimmed.components(separatedBy: "\n")
+        XCTAssertEqual(lines.removeFirst(), notice)
+        XCTAssertEqual(lines.removeLast(), "newest")
+        XCTAssertTrue(lines.allSatisfy { $0 == line })
     }
 }
 
@@ -74,6 +125,7 @@ final class BuggerCollectLogsTests: XCTestCase {
 
         XCTAssertEqual(log.filename, "logs.txt")
         XCTAssertEqual(log.mimeType, "text/plain")
+        XCTAssertEqual(log.partContentType, "text/plain; charset=utf-8")
         XCTAssertEqual(log.data, Data("launched\nsaved".utf8))
     }
 
@@ -154,15 +206,115 @@ final class BuggerLogsViewModelTests: XCTestCase {
 
     func testProviderThatThrowsOrHasNoLogsShowsNoLog() async throws {
         struct Unavailable: Error {}
-        for provider in [LogProvider { throw Unavailable() }, LogProvider { nil }, LogProvider { "  " }] {
+        let cases = [
+            (LogProvider { throw Unavailable() }, "The app's logs couldn't be collected, so the report is sent without them."),
+            (LogProvider { nil }, "The app has no logs to include."),
+            (LogProvider { "  " }, "The app has no logs to include."),
+        ]
+        for (provider, message) in cases {
             let viewModel = BuggerLogsViewModel(bugger: makeBugger(logProvider: provider))
 
             await viewModel.loadIfNeeded()
             let draft = try await viewModel.apply(to: BuggerReportDraft())
 
             XCTAssertNil(viewModel.log)
+            XCTAssertFalse(viewModel.isLoading)
+            XCTAssertFalse(viewModel.isBlockingSubmit)
+            XCTAssertEqual(viewModel.statusMessage, message)
             XCTAssertTrue(draft.attachments.isEmpty)
         }
+    }
+
+    func testSubmitWaitsWhileIncludedLogsLoad() async throws {
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let form = BuggerReporterViewModel(
+            bugger: makeBugger(logProvider: LogProvider {
+                for await _ in gate {}
+                return "launched"
+            }),
+            screenshotSource: nil
+        )
+        let logs = try XCTUnwrap(form.logs)
+        let load = Task { await logs.loadIfNeeded() }
+        await Task.yield()
+
+        XCTAssertTrue(logs.isLoading)
+        XCTAssertNil(logs.statusMessage)
+        XCTAssertTrue(form.isWaitingForLogs)
+        logs.isIncluded = false
+        XCTAssertFalse(form.isWaitingForLogs, "Leaving the logs out lets the reporter submit straight away")
+        logs.isIncluded = true
+
+        open.finish()
+        await load.value
+
+        XCTAssertFalse(form.isWaitingForLogs)
+        XCTAssertEqual(logs.text, "launched")
+        XCTAssertEqual(logs.statusMessage, "App logs collected, \(logs.sizeDescription). They're sent unless you turn them off.")
+    }
+
+    func testNoLogsSectionWithoutAProvider() {
+        let form = BuggerReporterViewModel(bugger: makeBugger(logProvider: nil), screenshotSource: nil)
+
+        XCTAssertNil(form.logs)
+        XCTAssertFalse(form.isWaitingForLogs)
+    }
+
+    func testCancellingTheLoadCancelsTheProviderAndALaterLoadAsksAgain() async throws {
+        let counter = CallCount()
+        let viewModel = BuggerLogsViewModel(bugger: makeBugger(logProvider: LogProvider {
+            if await counter.next() == 1 {
+                // Throws as soon as the load is cancelled; otherwise the test waits and fails.
+                try await Task.sleep(for: .seconds(60))
+                return "too late"
+            }
+            return "launched"
+        }))
+
+        let first = Task { await viewModel.loadIfNeeded() }
+        while await counter.value == 0 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        first.cancel()
+        await first.value
+
+        XCTAssertTrue(viewModel.isLoading, "A cancelled load doesn't say there are no logs")
+
+        await viewModel.loadIfNeeded()
+
+        let calls = await counter.value
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(viewModel.text, "launched")
+    }
+
+    func testNoSecondProviderCallWhileOneIsRunning() async throws {
+        let counter = CallCount()
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let viewModel = BuggerLogsViewModel(bugger: makeBugger(logProvider: LogProvider {
+            _ = await counter.next()
+            // A provider that ignores cancellation: the wait runs in a task of its own.
+            await Task { for await _ in gate {} }.value
+            return "launched"
+        }))
+
+        let first = Task { await viewModel.loadIfNeeded() }
+        while await counter.value == 0 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        first.cancel()
+        let second = Task { await viewModel.loadIfNeeded() }
+        try await Task.sleep(for: .milliseconds(50))
+
+        let callsWhileRunning = await counter.value
+        XCTAssertEqual(callsWhileRunning, 1)
+
+        open.finish()
+        await first.value
+        await second.value
+
+        let calls = await counter.value
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(viewModel.text, "launched", "Logs a cancelled call still returned are kept")
     }
 
     func testProviderIsAskedOnce() async {
@@ -188,7 +340,7 @@ final class BuggerLogsViewModelTests: XCTestCase {
         )
         var submitted: BugReportPackage?
         let form = BuggerReporterViewModel(bugger: bugger, screenshotSource: nil, onSubmit: { submitted = $0 })
-        await form.logs.loadIfNeeded()
+        await form.logs?.loadIfNeeded()
         form.composer.text = "It froze"
 
         form.submit()
@@ -199,6 +351,7 @@ final class BuggerLogsViewModelTests: XCTestCase {
         let package = try XCTUnwrap(submitted)
         XCTAssertEqual(package.attachments.map(\.filename), ["logs.txt"])
         XCTAssertEqual(package.attachments.map(\.mimeType), ["text/plain"])
+        XCTAssertEqual(package.attachments.map(\.partContentType), ["text/plain; charset=utf-8"])
         let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: package.payload) as? [String: Any])
         let references = try XCTUnwrap(payload["attachments"] as? [[String: Any]])
         XCTAssertEqual(references.map { $0["filename"] as? String }, ["logs.txt"])
@@ -234,5 +387,11 @@ private actor CallCount {
 
     func increment() {
         value += 1
+    }
+
+    /// Counts a call and returns its number, from 1.
+    func next() -> Int {
+        value += 1
+        return value
     }
 }

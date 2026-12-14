@@ -82,8 +82,14 @@ public final class Bugger: Sendable {
         )
     }
 
-    /// The app's logs from the log provider, trimmed to `maxLogBytes`, as a `logs.txt`
-    /// attachment (`text/plain`, UTF-8). `nil` without a log provider, or when it has no logs.
+    /// Whether a log provider was passed in, so the report has an "App logs" section.
+    var hasLogProvider: Bool {
+        logProvider != nil
+    }
+
+    /// The app's logs from the log provider, as a `logs.txt` attachment (`text/plain`, UTF-8),
+    /// trimmed to `maxLogBytes`, with control and bidi characters replaced by U+FFFD (see
+    /// `BuggerLogTrimming`). `nil` without a log provider, or when it has no logs.
     ///
     /// `BuggerScreen` calls it when it opens and shows the result to the reporter. `draftReport`
     /// doesn't add logs by itself: a custom UI should show them before passing them in `attachments`.
@@ -93,7 +99,10 @@ public final class Bugger: Sendable {
             let logs = try await logProvider.collectLogs(),
             let trimmed = BuggerLogTrimming.trim(logs, maxBytes: maxLogBytes)
         else { return nil }
-        return BugReportAttachment(data: Data(trimmed.utf8), mimeType: "text/plain", filename: "logs.txt")
+        var attachment = BugReportAttachment(data: Data(trimmed.utf8), mimeType: "text/plain", filename: "logs.txt")
+        // Only Bugger's own log says its charset, so the app's own attachments are sent as before.
+        attachment.partContentType = "text/plain; charset=utf-8"
+        return attachment
     }
 
     public func availableCategories() async throws -> [BugReportCategory] {
