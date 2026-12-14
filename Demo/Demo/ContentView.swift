@@ -218,8 +218,8 @@ private func makeDemoBugger() -> Bugger {
 }
 
 /// Sample log lines, standing in for an app's own log store. A real app should leave out
-/// personal data before returning them.
-private func demoLogs() -> String {
+/// personal data before returning them. `nonisolated`, because the log provider runs off the main actor.
+nonisolated private func demoLogs() -> String {
     let start = Date().addingTimeInterval(-60)
     let events = [
         "[App] Launched",
