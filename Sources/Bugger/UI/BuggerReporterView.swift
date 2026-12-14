@@ -68,9 +68,30 @@ private struct BuggerReporterForm: View {
                     BuggerScreenshotCarousel(viewModel: screenshots)
                 }
             }
+            if let logs = viewModel.logs {
+                Section {
+                    BuggerLogsRows(viewModel: logs)
+                } header: {
+                    Text(logs.sectionTitle)
+                } footer: {
+                    if logs.isLoading || logs.log != nil {
+                        Text("Messages the app recorded, to help find the problem. Read them, or leave them out, before you submit.")
+                    }
+                }
+            }
         }
         .task {
             await viewModel.loadCategoriesIfNeeded()
+        }
+        .task {
+            // SwiftUI cancels this when the report goes away, which cancels the provider call.
+            await viewModel.logs?.loadIfNeeded()
+        }
+        .onChange(of: viewModel.logs?.statusMessage) { _, message in
+            // The section changes once the logs are collected; tell VoiceOver users, who may be elsewhere.
+            if let message {
+                AccessibilityNotification.Announcement(message).post()
+            }
         }
         .onChange(of: viewModel.isSubmitting, initial: true) { _, isSubmitting in
             session?.isSubmitting = isSubmitting
@@ -97,7 +118,12 @@ private struct BuggerReporterForm: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
-                .disabled(viewModel.isSubmitting || !viewModel.hasDescription)
+                .disabled(viewModel.isSubmitting || !viewModel.hasDescription || viewModel.isWaitingForLogs)
+                if viewModel.isWaitingForLogs && viewModel.hasDescription {
+                    Text("Waiting for the app logs. Turn off Include app logs to submit without them.")
+                        .foregroundStyle(.secondary)
+                        .font(.footnote)
+                }
                 if viewModel.submitFailed {
                     Text("Submit failed. Please try again.")
                         .foregroundStyle(.red)
@@ -129,6 +155,7 @@ final class BuggerReporterViewModel {
     let categories: BuggerCategorySelectionViewModel?
     let screenshots: BuggerScreenshotCarouselViewModel?
     let speech: BuggerComposerSpeechInputViewModel?
+    let logs: BuggerLogsViewModel?
 
     init(
         bugger: Bugger,
@@ -140,6 +167,7 @@ final class BuggerReporterViewModel {
         self.bugger = bugger
         self.onSubmit = onSubmit
         self.categories = BuggerCategorySelectionViewModel(bugger: bugger)
+        self.logs = bugger.hasLogProvider ? BuggerLogsViewModel(bugger: bugger) : nil
         if screenshotSource != nil || !screenshots.isEmpty {
             self.screenshots = BuggerScreenshotCarouselViewModel(
                 source: screenshotSource ?? .attachedOnly,
@@ -168,6 +196,9 @@ final class BuggerReporterViewModel {
         if let screenshots {
             providers.append(screenshots)
         }
+        if let logs {
+            providers.append(logs)
+        }
         return providers
     }
 
@@ -177,6 +208,11 @@ final class BuggerReporterViewModel {
 
     var submitFailed: Bool {
         state == .submitDidFail
+    }
+
+    /// The logs are still being collected and are included, so Submit waits for them.
+    var isWaitingForLogs: Bool {
+        logs?.isBlockingSubmit ?? false
     }
 
     var hasDescription: Bool {
@@ -197,6 +233,8 @@ final class BuggerReporterViewModel {
     }
 
     func submit() {
+        // Logs the reporter left in are sent once they could see them, never dropped for being slow.
+        guard !isWaitingForLogs else { return }
         submitTask?.cancel()
 
         state = .submitting

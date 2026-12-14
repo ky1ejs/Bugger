@@ -19,6 +19,8 @@ public struct BuggerScreen: View {
     ///   - onSubmit: Called with the package after it was submitted.
     ///
     /// The screenshots section appears when `allowsPhotoLibrary` is true or `screenshots` isn't empty.
+    /// The app logs section appears when `bugger` has a log provider. The reporter can read the
+    /// logs and leave them out.
     public init(
         bugger: Bugger = .onDevice,
         allowsPhotoLibrary: Bool = true,

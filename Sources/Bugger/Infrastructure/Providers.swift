@@ -32,6 +32,22 @@ public protocol ScreenshotProviding: Sendable {
     func capture() async throws -> [BugReportAttachment]
 }
 
+/// Supplies the app's own logs, which the reporter can read and leave out before sending.
+///
+/// Bugger asks for them each time the report opens, off the main actor, and attaches them as
+/// `logs.txt` (`text/plain`, UTF-8). Return the newest lines your app keeps; Bugger keeps only
+/// the newest whole lines that fit in `Bugger`'s `maxLogBytes`. Bugger doesn't read or redact
+/// them, so leave out personal data, such as tokens, email addresses or message text, before
+/// returning them.
+///
+/// Return `nil`, or an empty string, when there are no logs. If it throws, the report is sent
+/// without logs. Closing the report cancels the task that runs it, so a slow provider should
+/// check for cancellation. Bugger replaces control and bidi characters in what it returns with
+/// U+FFFD before the reporter sees it (see "Logs" in the README).
+public protocol LogProviding: Sendable {
+    func collectLogs() async throws -> String?
+}
+
 // Defines the responsibilities to provide report categories.
 public protocol CategoriesProviding: Sendable {
     func fetchCategories() async throws -> [BugReportCategory]
@@ -129,6 +145,27 @@ public struct BugReporterProvider: BugReporterProviding {
 
     @MainActor public func collect() -> BugReporter {
         reporter()
+    }
+}
+
+/// Supplies the app's logs from a closure:
+///
+/// ```swift
+/// LogProvider {
+///     try await AppLog.shared.recentLines()
+/// }
+/// ```
+///
+/// The closure runs off the main actor each time the report opens.
+public struct LogProvider: LogProviding {
+    private let logs: @Sendable () async throws -> String?
+
+    public init(_ logs: @escaping @Sendable () async throws -> String?) {
+        self.logs = logs
+    }
+
+    public func collectLogs() async throws -> String? {
+        try await logs()
     }
 }
 

@@ -13,6 +13,8 @@ public struct BugReportAttachmentFile: Sendable, Identifiable {
     public let filename: String
     public let fileURL: URL
     public let mimeType: String
+    /// The part's `Content-Type` for `HTTPReportSubmitter`, when it says more than `mimeType`.
+    var partContentType: String? = nil
 
     public init(id: UUID = UUID(), filename: String, fileURL: URL, mimeType: String) {
         self.id = id
@@ -110,12 +112,13 @@ public struct JSONReportPacker: BugReportPacking {
             let fileURL = reportFolder.appendingPathComponent(filename)
             try payloadAttachment.data.write(to: fileURL, options: [.atomic])
 
-            let attachment = BugReportAttachmentFile(
+            var attachment = BugReportAttachmentFile(
                 id: payloadAttachment.id,
                 filename: filename,
                 fileURL: fileURL,
                 mimeType: payloadAttachment.mimeType
             )
+            attachment.partContentType = payloadAttachment.partContentType
             attachmentFiles.append(attachment)
             attachmentReferences.append(
                 BugReportAttachmentReference(
