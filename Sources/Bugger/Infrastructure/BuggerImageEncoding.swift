@@ -1,3 +1,4 @@
+import ImageIO
 import UIKit
 
 /// How Bugger encodes the screenshots it makes or loads, so they upload quickly from a phone.
@@ -12,6 +13,10 @@ enum BuggerImageEncoding {
     static let jpegCompressionQuality: CGFloat = 0.85
     /// The JPEG is sent only when it is smaller than this fraction of the PNG.
     static let jpegMaxSizeRelativeToPNG = 0.75
+    /// The longest edge, in pixels, of an image picked from the photo library. It is above the
+    /// largest iPhone or iPad screenshot (2752 on a 13-inch iPad), so screenshots keep their size,
+    /// and a camera photo of up to 48 megapixels shrinks to about 7.
+    static let maxPickedPixelDimension: CGFloat = 3072
 
     /// The screen Bugger runs on, for telling whether a picked screenshot was taken on it.
     struct Screen: Equatable, Sendable {
@@ -108,13 +113,16 @@ enum BuggerImageEncoding {
         }
     }
 
-    /// A screenshot picked from the photo library, encoded like a capture.
+    /// An image picked from the photo library, encoded like a capture.
     ///
-    /// It is shrunk to 2x only when it is the size of a screenshot of `screen` and that screen is
-    /// above 2x: the scale a picked image was taken at is otherwise unknown, and an iPad or 2x
-    /// screenshot synced from another device must not be shrunk again. The picked bytes are sent
-    /// when they are upright PNG or JPEG, no bigger than a new encoding, and not resized.
-    /// Data that UIKit can't decode as an image is kept as it is, with the type the picker reported.
+    /// It is shrunk to 2x when it is the size of a screenshot of `screen` and that screen is above
+    /// 2x: the scale a picked image was taken at is otherwise unknown, and an iPad or 2x screenshot
+    /// synced from another device must not be shrunk again. Any image is also shrunk so its longest
+    /// edge is at most `maxPickedPixelDimension`, decoded at the smaller size so a camera photo
+    /// never fills memory at full size. The picked bytes are sent when they are upright PNG or JPEG,
+    /// no bigger than a new encoding, and not resized, with their metadata removed: a photo's
+    /// EXIF holds where and when it was taken, and the camera.
+    /// Data that ImageIO can't decode as an image is kept as it is, with the type the picker reported.
     static func pickedAttachment(
         data: Data,
         mimeType: String?,
@@ -126,17 +134,83 @@ enum BuggerImageEncoding {
             mimeType: mimeType ?? "application/octet-stream",
             filename: fileExtension.map { "attachment.\($0)" }
         )
+        guard
+            let source = CGImageSourceCreateWithData(data as CFData, nil),
+            let pixelSize = storedPixelSize(of: source)
+        else {
+            return keptAsPicked
+        }
+        let longestEdge = max(pixelSize.width, pixelSize.height)
+        let factor = min(
+            downscaleFactor(forPixelSize: pixelSize, on: screen),
+            maxPickedPixelDimension / longestEdge
+        )
+
+        if factor < 1 {
+            // Decodes straight at the smaller size, upright.
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(1, (longestEdge * factor).rounded())
+            ]
+            guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+                return keptAsPicked
+            }
+            return preferredEncoding(of: prepared(UIImage(cgImage: cgImage)))?
+                .attachment(filenameStem: "attachment") ?? keptAsPicked
+        }
+
         guard let image = UIImage(data: data), image.size.width > 0, image.size.height > 0 else {
             return keptAsPicked
         }
-        let pixelSize = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
-        let factor = downscaleFactor(forPixelSize: pixelSize, on: screen)
         // Bytes with an orientation tag are stored sideways; a server that ignores the tag shows them rotated.
-        let original = factor == 1 && image.imageOrientation == .up
-            ? recognizedFormat(of: data).map { Encoded(data: data, format: $0) }
+        let original = image.imageOrientation == .up
+            ? recognizedFormat(of: data).flatMap { format in
+                strippingMetadata(from: source, format: format).map { Encoded(data: $0, format: format) }
+            }
             : nil
-        return preferredEncoding(of: prepared(image, scaledBy: factor), original: original)?
+        return preferredEncoding(of: prepared(image), original: original)?
             .attachment(filenameStem: "attachment") ?? keptAsPicked
+    }
+
+    /// The first image's size in pixels as stored, before any orientation tag is applied.
+    private static func storedPixelSize(of source: CGImageSource) -> CGSize? {
+        guard
+            CGImageSourceGetCount(source) > 0,
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+            let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
+            width > 0, height > 0
+        else {
+            return nil
+        }
+        return CGSize(width: width, height: height)
+    }
+
+    /// The image's bytes without EXIF, GPS, IPTC or XMP metadata, and without recompressing it.
+    /// Nil when ImageIO can't rewrite it.
+    static func strippingMetadata(from source: CGImageSource, format: Encoded.Format) -> Data? {
+        let type: CFString = switch format {
+        case .png: "public.png" as CFString
+        case .jpeg: "public.jpeg" as CFString
+        }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output, type, 1, nil) else {
+            return nil
+        }
+        let options: [CFString: Any] = [
+            kCGImageDestinationMetadata: CGImageMetadataCreateMutable(),
+            kCGImageDestinationMergeMetadata: false,
+            kCGImageMetadataShouldExcludeGPS: true,
+            kCGImageMetadataShouldExcludeXMP: true
+        ]
+        var error: Unmanaged<CFError>?
+        guard CGImageDestinationCopyImageSource(destination, source, options as CFDictionary, &error) else {
+            error?.release()
+            return nil
+        }
+        return output as Data
     }
 
     /// How much to shrink a picked image of `pixelSize` so it ends up at `maxScale`: only when it is
