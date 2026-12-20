@@ -20,7 +20,8 @@ function missingSettings(repository, { clientId, hasKey }) {
   }
   if (!hasKey) {
     missing.push(
-      `the ${KEY_SECRET} secret of the ${ENVIRONMENT} environment: ` +
+      `the ${KEY_SECRET} secret of the ${ENVIRONMENT} environment, after checking in the repository's ` +
+        `environment settings that ${ENVIRONMENT} is limited to the main branch: ` +
         `gh secret set ${KEY_SECRET} --env ${ENVIRONMENT} --repo ${repository} < <key file>`,
     );
   }

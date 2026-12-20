@@ -33,6 +33,7 @@ test("a required app with no key fails and says how to set it", () => {
   const { ready, core } = run({ clientId: "Iv23abc", hasKey: false, required: true });
   assert.equal(ready, false);
   assert.match(core.failures[0], /gh secret set KYLEJS_BOT_APP_PRIVATE_KEY --env kylejs-bot --repo ky1ejs\/Bugger/);
+  assert.match(core.failures[0], /limited to the main branch/);
   assert.doesNotMatch(core.failures[0], /KYLEJS_BOT_CLIENT_ID/);
 });
 
