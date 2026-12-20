@@ -12,7 +12,7 @@ public struct BuggerScreen: View {
     ///
     /// - Parameters:
     ///   - bugger: Builds, packs and submits the report.
-    ///   - allowsPhotoLibrary: Shows an "Add" tile that attaches screenshots from the photo library.
+    ///   - allowsPhotoLibrary: Shows an "Add" tile that attaches screenshots and photos from the photo library.
     ///   - screenshots: Images already attached when the screen opens, such as one from
     ///     `BuggerScreenCapture.capture()`. The reporter can annotate or remove them.
     ///   - speechTranscriptionEngine: Turns on dictation in the composer. `nil` hides the microphone button.

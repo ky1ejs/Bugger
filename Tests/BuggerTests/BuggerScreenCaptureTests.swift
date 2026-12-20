@@ -1,4 +1,5 @@
 import XCTest
+import PhotosUI
 import UIKit
 @testable import Bugger
 
@@ -117,6 +118,14 @@ final class BuggerScreenCaptureTests: XCTestCase {
             return XCTFail("Expected no Add tile when the photo library is off")
         }
         XCTAssertNil(withoutScreenshot.screenshots)
+    }
+
+    func testPhotoLibraryOffersEveryImageNotOnlyScreenshots() throws {
+        guard case .photoLibrary(let matching, _) = BuggerScreenshotSource.photoLibrary.mode else {
+            return XCTFail("Expected the photo library source to show a picker")
+        }
+        XCTAssertEqual(matching, .images)
+        XCTAssertNotEqual(matching, .screenshots)
     }
 
     func testEachWindowIsDrawnOnceInLevelOrder() throws {
