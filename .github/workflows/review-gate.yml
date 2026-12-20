@@ -41,8 +41,9 @@ jobs:
 
   approve:
     needs: gate
-    # Only when admins made every push, and only once the app is set up.
-    if: needs.gate.outputs.approve && vars.KYLEJS_BOT_CLIENT_ID != ''
+    # Only when admins made every push. The first step skips the rest when the app isn't set up at all, and fails
+    # when it is half set up, so a missing client ID or key shows as a failed run rather than a missing approval.
+    if: needs.gate.outputs.approve
     runs-on: ubuntu-latest
     # Holds the kylejs-bot app's key, and only main can use it.
     environment: kylejs-bot
@@ -51,18 +52,34 @@ jobs:
       contents: read
       pull-requests: read
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check kylejs-bot is set up
+        id: setup
+        uses: actions/github-script@v9
+        env:
+          CLIENT_ID: ${{ vars.KYLEJS_BOT_CLIENT_ID }}
+          HAS_KEY: ${{ secrets.KYLEJS_BOT_APP_PRIVATE_KEY != '' }}
+        with:
+          script: |
+            const { checkAppSetup } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/app-setup.cjs`);
+            const ready = checkAppSetup(
+              { core, context },
+              { clientId: process.env.CLIENT_ID, hasKey: process.env.HAS_KEY === "true", required: false },
+            );
+            if (ready) core.setOutput("ready", "true");
       - name: Generate app token
         id: app-token
+        if: steps.setup.outputs.ready
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ vars.KYLEJS_BOT_CLIENT_ID }}
           private-key: ${{ secrets.KYLEJS_BOT_APP_PRIVATE_KEY }}
           # Without owner or repositories, the token covers this repository only.
           permission-pull-requests: write
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
       - name: Approve as kylejs-bot
+        if: steps.setup.outputs.ready
         uses: actions/github-script@v9
         env:
           APPROVAL: ${{ needs.gate.outputs.approve }}

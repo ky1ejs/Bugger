@@ -91,6 +91,20 @@ jobs:
               core.setOutput("version", plan.version);
             }
       # Only when there is a release to propose, so closing a release PR doesn't need the app.
+      # The token action's own error doesn't say which setting is missing, so this names it and its command.
+      - name: Check kylejs-bot is set up
+        if: steps.plan.outputs.version
+        uses: actions/github-script@v9
+        env:
+          CLIENT_ID: ${{ vars.KYLEJS_BOT_CLIENT_ID }}
+          HAS_KEY: ${{ secrets.KYLEJS_BOT_APP_PRIVATE_KEY != '' }}
+        with:
+          script: |
+            const { checkAppSetup } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/app-setup.cjs`);
+            checkAppSetup(
+              { core, context },
+              { clientId: process.env.CLIENT_ID, hasKey: process.env.HAS_KEY === "true", required: true },
+            );
       - name: Generate app token
         id: app-token
         if: steps.plan.outputs.version
