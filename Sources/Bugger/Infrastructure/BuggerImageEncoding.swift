@@ -167,7 +167,7 @@ enum BuggerImageEncoding {
         // Bytes with an orientation tag are stored sideways; a server that ignores the tag shows them rotated.
         let original = image.imageOrientation == .up
             ? recognizedFormat(of: data).flatMap { format in
-                strippingMetadata(from: source, format: format).map { Encoded(data: $0, format: format) }
+                strippingMetadata(from: data, source: source, format: format).map { Encoded(data: $0, format: format) }
             }
             : nil
         return preferredEncoding(of: prepared(image), original: original)?
@@ -188,15 +188,21 @@ enum BuggerImageEncoding {
         return CGSize(width: width, height: height)
     }
 
-    /// The image's bytes without EXIF, GPS, IPTC or XMP metadata, and without recompressing it.
-    /// Nil when ImageIO can't rewrite it.
-    static func strippingMetadata(from source: CGImageSource, format: Encoded.Format) -> Data? {
-        let type: CFString = switch format {
-        case .png: "public.png" as CFString
-        case .jpeg: "public.jpeg" as CFString
+    /// The image's bytes without EXIF, GPS, IPTC, XMP or text metadata, and without recompressing it.
+    /// Nil when they can't be removed, or any remain afterwards: the caller then encodes the image anew.
+    static func strippingMetadata(from data: Data, source: CGImageSource, format: Encoded.Format) -> Data? {
+        let stripped: Data? = switch format {
+        // ImageIO keeps a PNG's eXIf and iTXt chunks whatever metadata it is given, so PNG is filtered by chunk.
+        case .png: pngKeepingOnlyImageChunks(data)
+        case .jpeg: jpegWithoutMetadata(from: source)
         }
+        guard let stripped, !hasIdentifyingMetadata(stripped) else { return nil }
+        return stripped
+    }
+
+    private static func jpegWithoutMetadata(from source: CGImageSource) -> Data? {
         let output = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(output, type, 1, nil) else {
+        guard let destination = CGImageDestinationCreateWithData(output, "public.jpeg" as CFString, 1, nil) else {
             return nil
         }
         let options: [CFString: Any] = [
@@ -211,6 +217,77 @@ enum BuggerImageEncoding {
             return nil
         }
         return output as Data
+    }
+
+    /// The PNG chunks that describe the pixels. Every other chunk, such as eXIf, tEXt, zTXt, iTXt
+    /// (which holds XMP) and tIME, is dropped.
+    private static let pngImageChunkTypes: Set<String> = [
+        "IHDR", "PLTE", "IDAT", "IEND", "tRNS", "gAMA", "cHRM", "sRGB", "iCCP", "sBIT", "pHYs"
+    ]
+
+    /// `data` with only `pngImageChunkTypes` kept. Nil for an animated or malformed PNG.
+    static func pngKeepingOnlyImageChunks(_ data: Data) -> Data? {
+        let bytes = [UInt8](data)
+        let signatureLength = 8
+        guard recognizedFormat(of: data) == .png else { return nil }
+        var output = Data(bytes[0..<signatureLength])
+        var offset = signatureLength
+        while offset + 12 <= bytes.count {
+            let length = bytes[offset..<offset + 4].reduce(0) { $0 << 8 | Int($1) }
+            let chunkEnd = offset + 12 + length
+            guard chunkEnd <= bytes.count else { return nil }
+            guard let type = String(bytes: bytes[offset + 4..<offset + 8], encoding: .ascii) else { return nil }
+            // An animated PNG would lose its frames' control chunks; encode its first frame instead.
+            if type == "acTL" { return nil }
+            if pngImageChunkTypes.contains(type) {
+                output.append(contentsOf: bytes[offset..<chunkEnd])
+            }
+            if type == "IEND" { return output }
+            offset = chunkEnd
+        }
+        return nil
+    }
+
+    /// Whether ImageIO finds metadata in `data` beyond what describes the pixels: location, dates,
+    /// camera, owner, text, IPTC or XMP.
+    static func hasIdentifyingMetadata(_ data: Data) -> Bool {
+        guard
+            let source = CGImageSourceCreateWithData(data as CFData, nil),
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        else {
+            return true
+        }
+        let allowedKeys: [CFString: Set<CFString>] = [
+            kCGImagePropertyExifDictionary: [
+                kCGImagePropertyExifPixelXDimension, kCGImagePropertyExifPixelYDimension, kCGImagePropertyExifColorSpace
+            ],
+            kCGImagePropertyTIFFDictionary: [
+                kCGImagePropertyTIFFOrientation, kCGImagePropertyTIFFXResolution,
+                kCGImagePropertyTIFFYResolution, kCGImagePropertyTIFFResolutionUnit
+            ],
+            kCGImagePropertyPNGDictionary: [
+                kCGImagePropertyPNGGamma, kCGImagePropertyPNGInterlaceType, kCGImagePropertyPNGsRGBIntent,
+                kCGImagePropertyPNGXPixelsPerMeter, kCGImagePropertyPNGYPixelsPerMeter, kCGImagePropertyPNGChromaticities
+            ],
+            kCGImagePropertyJFIFDictionary: [
+                kCGImagePropertyJFIFVersion, kCGImagePropertyJFIFXDensity, kCGImagePropertyJFIFYDensity,
+                kCGImagePropertyJFIFDensityUnit, kCGImagePropertyJFIFIsProgressive
+            ]
+        ]
+        let deniedDictionaries: [CFString] = [
+            kCGImagePropertyGPSDictionary, kCGImagePropertyIPTCDictionary, kCGImagePropertyMakerAppleDictionary,
+            kCGImagePropertyExifAuxDictionary
+        ]
+        if deniedDictionaries.contains(where: { properties[$0] != nil }) {
+            return true
+        }
+        for (dictionaryKey, allowed) in allowedKeys {
+            guard let dictionary = properties[dictionaryKey] as? [CFString: Any] else { continue }
+            if !Set(dictionary.keys).isSubset(of: allowed) {
+                return true
+            }
+        }
+        return false
     }
 
     /// How much to shrink a picked image of `pixelSize` so it ends up at `maxScale`: only when it is

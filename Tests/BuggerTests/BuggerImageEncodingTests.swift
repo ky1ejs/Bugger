@@ -174,16 +174,7 @@ final class BuggerImageEncodingTests: XCTestCase {
 
     func testPickedPhotoIsSentWithoutLocationOrCameraMetadata() throws {
         let photo = makePhotoLikeImage(width: 200, height: 200)
-        let original = try jpegData(of: photo, exifOrientation: 1, extraProperties: [
-            kCGImagePropertyGPSDictionary: [
-                kCGImagePropertyGPSLatitude: 51.5,
-                kCGImagePropertyGPSLatitudeRef: "N",
-                kCGImagePropertyGPSLongitude: 0.12,
-                kCGImagePropertyGPSLongitudeRef: "W"
-            ],
-            kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: "2026:12:01 09:30:00"],
-            kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFModel: "iPhone 17 Pro"]
-        ])
+        let original = try jpegData(of: photo, exifOrientation: 1, extraProperties: Self.identifyingProperties)
         XCTAssertNotNil(try properties(of: original)[kCGImagePropertyGPSDictionary])
 
         let attachment = BuggerImageEncoding.pickedAttachment(data: original, mimeType: "image/jpeg", fileExtension: "jpg")
@@ -193,6 +184,43 @@ final class BuggerImageEncodingTests: XCTestCase {
         XCTAssertNil((sent[kCGImagePropertyExifDictionary] as? [CFString: Any])?[kCGImagePropertyExifDateTimeOriginal])
         XCTAssertNil((sent[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFModel])
         XCTAssertLessThanOrEqual(attachment.data.count, original.count)
+        XCTAssertFalse(BuggerImageEncoding.hasIdentifyingMetadata(attachment.data))
+        // The original's pixels stay usable without recompressing, once its metadata is gone.
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(original as CFData, nil))
+        XCTAssertNotNil(BuggerImageEncoding.strippingMetadata(from: original, source: source, format: .jpeg))
+    }
+
+    func testPickedPNGIsSentWithoutLocationOrCameraMetadata() throws {
+        let image = makeStripedImage(width: 400, height: 300)
+        let original = try imageData(of: image, type: .png, properties: Self.identifyingProperties)
+        XCTAssertNotNil(try properties(of: original)[kCGImagePropertyGPSDictionary])
+
+        let attachment = BuggerImageEncoding.pickedAttachment(data: original, mimeType: "image/png", fileExtension: "png")
+
+        XCTAssertEqual(BuggerImageEncoding.recognizedFormat(of: attachment.data), .png)
+        XCTAssertFalse(BuggerImageEncoding.hasIdentifyingMetadata(attachment.data))
+        let sent = try properties(of: attachment.data)
+        XCTAssertNil(sent[kCGImagePropertyGPSDictionary])
+        XCTAssertNil(sent[kCGImagePropertyIPTCDictionary])
+        XCTAssertNil((sent[kCGImagePropertyExifDictionary] as? [CFString: Any])?[kCGImagePropertyExifBodySerialNumber])
+        XCTAssertNil((sent[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFModel])
+        XCTAssertEqual(UIImage(data: attachment.data)?.cgImage?.width, 400)
+    }
+
+    func testPNGWithoutMetadataKeepsItsPixelChunks() throws {
+        let original = try XCTUnwrap(makeStripedImage(width: 64, height: 64).pngData())
+
+        let stripped = try XCTUnwrap(BuggerImageEncoding.pngKeepingOnlyImageChunks(original))
+
+        XCTAssertFalse(BuggerImageEncoding.hasIdentifyingMetadata(stripped))
+        XCTAssertEqual(UIImage(data: stripped)?.cgImage?.width, 64)
+        XCTAssertLessThanOrEqual(stripped.count, original.count)
+    }
+
+    func testMalformedPNGIsNotKeptAsPicked() {
+        let truncated = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48])
+
+        XCTAssertNil(BuggerImageEncoding.pngKeepingOnlyImageChunks(truncated))
     }
 
     func testPickedDataThatIsNotAnImageIsKept() {
@@ -266,6 +294,33 @@ final class BuggerImageEncodingTests: XCTestCase {
         )
         var properties = extraProperties
         properties[kCGImagePropertyOrientation] = exifOrientation
+        CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return output as Data
+    }
+
+    private static var identifyingProperties: [CFString: Any] {
+        [
+        kCGImagePropertyGPSDictionary: [
+            kCGImagePropertyGPSLatitude: 51.5,
+            kCGImagePropertyGPSLatitudeRef: "N",
+            kCGImagePropertyGPSLongitude: 0.12,
+            kCGImagePropertyGPSLongitudeRef: "W"
+        ],
+        kCGImagePropertyExifDictionary: [
+            kCGImagePropertyExifDateTimeOriginal: "2026:12:01 09:30:00",
+            kCGImagePropertyExifBodySerialNumber: "SERIAL123",
+            kCGImagePropertyExifCameraOwnerName: "Jane Doe"
+        ],
+        kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFModel: "iPhone 17 Pro", kCGImagePropertyTIFFArtist: "Jane Doe"],
+        kCGImagePropertyIPTCDictionary: [kCGImagePropertyIPTCByline: ["Jane Doe"]]
+        ]
+    }
+
+    private func imageData(of image: UIImage, type: UTType, properties: [CFString: Any]) throws -> Data {
+        let cgImage = try XCTUnwrap(image.cgImage)
+        let output = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(output, type.identifier as CFString, 1, nil))
         CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         return output as Data
