@@ -50,12 +50,13 @@ enum BuggerLogTrimming {
     }
 
     /// Whether a character is replaced before sending: C0 controls except tab, line feed and
-    /// carriage return (so NUL too), DEL, and the bidi overrides and isolates (U+202A–U+202E,
+    /// carriage return (so NUL too), DEL, C1 controls (U+0080–U+009F: terminals such as xterm.js
+    /// read U+009B as CSI and U+009D as OSC), and the bidi overrides and isolates (U+202A–U+202E,
     /// U+2066–U+2069).
     private static func isUnsafe(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {
         case 0x09, 0x0A, 0x0D: false
-        case 0x00...0x1F, 0x7F, 0x202A...0x202E, 0x2066...0x2069: true
+        case 0x00...0x1F, 0x7F...0x9F, 0x202A...0x202E, 0x2066...0x2069: true
         default: false
         }
     }

@@ -56,8 +56,8 @@ final class BuggerLogTrimmingTests: XCTestCase {
     }
 
     func testUnsafeCharactersAreReplaced() {
-        // NUL, other C0 controls, DEL and the bidi overrides and isolates; tab, LF and CR stay.
-        let unsafe = "\0\u{1}\u{8}\u{B}\u{C}\u{E}\u{1B}\u{1F}\u{7F}\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}"
+        // NUL, other C0 controls, DEL, C1 controls and the bidi overrides and isolates; tab, LF and CR stay.
+        let unsafe = "\0\u{1}\u{8}\u{B}\u{C}\u{E}\u{1B}\u{1F}\u{7F}\u{80}\u{85}\u{9B}\u{9D}\u{9F}\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}"
         let logs = "a\(unsafe)b\tc\r\nd"
 
         let trimmed = BuggerLogTrimming.trim(logs, maxBytes: 1_000)
@@ -65,7 +65,7 @@ final class BuggerLogTrimmingTests: XCTestCase {
         XCTAssertEqual(trimmed, "a" + String(repeating: "\u{FFFD}", count: unsafe.unicodeScalars.count) + "b\tc\r\nd")
         XCTAssertEqual(BuggerLogTrimming.trim("\0\0", maxBytes: 100), "\u{FFFD}\u{FFFD}")
         // Characters next to the unsafe ranges are kept.
-        XCTAssertEqual(BuggerLogTrimming.trim("\u{80}\u{2029}\u{202F}\u{2065}\u{206A}", maxBytes: 100), "\u{80}\u{2029}\u{202F}\u{2065}\u{206A}")
+        XCTAssertEqual(BuggerLogTrimming.trim("\u{7E}\u{A0}\u{2029}\u{202F}\u{2065}\u{206A}", maxBytes: 100), "\u{7E}\u{A0}\u{2029}\u{202F}\u{2065}\u{206A}")
     }
 
     func testTheCapCountsReplacedCharactersAsSent() throws {
@@ -79,6 +79,19 @@ final class BuggerLogTrimmingTests: XCTestCase {
         XCTAssertTrue(trimmed.hasPrefix("\(notice)\n"))
         XCTAssertTrue(trimmed.hasSuffix("\u{FFFD}[31mline 50"))
         XCTAssertFalse(trimmed.contains("\u{1B}"))
+    }
+
+    func testTheCapCountsReplacedC1ControlsAsSent() throws {
+        // U+009B (CSI) is 2 bytes but is sent as U+FFFD, 3 bytes.
+        let logs = (1...50).map { "\u{9B}31mline \($0)\u{85}" }.joined(separator: "\n")
+        let maxBytes = logs.utf8.count
+
+        let trimmed = try XCTUnwrap(BuggerLogTrimming.trim(logs, maxBytes: maxBytes))
+
+        XCTAssertLessThanOrEqual(trimmed.utf8.count, maxBytes)
+        XCTAssertTrue(trimmed.hasPrefix("\(notice)\n"))
+        XCTAssertTrue(trimmed.hasSuffix("\u{FFFD}31mline 50\u{FFFD}"))
+        XCTAssertFalse(trimmed.unicodeScalars.contains { (0x80...0x9F).contains($0.value) })
     }
 
     func testCapTooSmallForTheNoticeDropsTheLog() {

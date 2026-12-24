@@ -189,7 +189,7 @@ Reports keep logs small: `maxLogBytes` (1 MiB, 1,048,576 bytes, by default) caps
 [Earlier log lines were left out to keep the report small.]
 ```
 
-Bugger replaces characters that could mislead someone who reads the log in a terminal with U+FFFD (`�`), before the reporter sees it: C0 control characters other than tab, line feed and carriage return (so NUL and the escape character too), DEL (U+007F), and the bidi overrides and isolates (U+202A to U+202E and U+2066 to U+2069). The cap counts the 3 bytes each replacement takes. To send less, pass a smaller cap, for example `Bugger(..., logProvider: provider, maxLogBytes: 256 * 1024, ...)`.
+Bugger replaces characters that could mislead someone who reads the log in a terminal with U+FFFD (`�`), before the reporter sees it: C0 control characters other than tab, line feed and carriage return (so NUL and the escape character too), DEL (U+007F), the C1 control characters (U+0080 to U+009F, which some terminals read as escapes: xterm.js treats U+009B as CSI and U+009D as OSC), and the bidi overrides and isolates (U+202A to U+202E and U+2066 to U+2069). The cap counts the 3 bytes each replacement takes. To send less, pass a smaller cap, for example `Bugger(..., logProvider: provider, maxLogBytes: 256 * 1024, ...)`.
 
 If your app logs with `Logger` from `os`, it can read its own recent entries back with `OSLogStore`:
 
