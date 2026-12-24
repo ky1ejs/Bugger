@@ -67,7 +67,7 @@ extension View {
     ///     of the screen for a few seconds instead of opening the report straight away.
     ///     Opening from code never asks.
     ///   - attachesScreenshot: Captures the screen when the trigger fires and attaches it to the report.
-    ///   - allowsPhotoLibrary: Lets the reporter add screenshots from the photo library.
+    ///   - allowsPhotoLibrary: Lets the reporter add screenshots and photos from the photo library.
     ///   - speechTranscriptionEngine: Turns on dictation in the composer.
     ///   - onSubmit: Called with the package after a report was submitted, before Bugger closes.
     public func buggerReporting(

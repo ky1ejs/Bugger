@@ -108,7 +108,7 @@ let screenshot = BuggerScreenCapture.capture()
 BuggerScreen(bugger: bugger, screenshots: [screenshot].compactMap { $0 })
 ```
 
-The reporter sees the screenshot in the report and can annotate or remove it. With `allowsPhotoLibrary: true` (the default), an "Add" tile also lets them attach screenshots from the photo library, which Bugger shrinks and encodes the same way as a capture. With `false`, only the screenshots you pass in are shown.
+The reporter sees the screenshot in the report and can annotate or remove it. With `allowsPhotoLibrary: true` (the default), an "Add" tile also lets them attach any image from the photo library, such as a screenshot or a photo of the problem. Bugger shrinks and encodes it the same way as a capture. The picker runs out of process, so the app needs no photo library permission or `NSPhotoLibraryUsageDescription`. With `false`, only the screenshots you pass in are shown.
 
 `BuggerScreen` reads its arguments once, when it first appears. A parent view re-rendering doesn't reset what the reporter typed, attached or removed.
 
@@ -129,7 +129,14 @@ So reports upload quickly from a phone, screenshots are kept small:
 - At most 2 pixels per point. A capture on a 3x iPhone is made at 2x, which keeps text sharp at under half the pixels.
 - Bugger encodes each screenshot as both PNG and JPEG (quality 0.85). It sends the PNG unless the JPEG is at least a quarter smaller, with the matching type and file extension (`screenshot.png` or `screenshot.jpg`). Screens full of photos or artwork go as JPEG, where PNG would run to several megabytes; plain UI can stay a sharp, lossless PNG.
 
-Annotated screenshots are handled the same way. Screenshots from the photo library are encoded the same way too, but shrunk to 2x only when they are the size of a screenshot of the device's own screen: an iPad or 2x screenshot synced from another device keeps its size. Your server should accept both `image/png` and `image/jpeg`.
+Annotated screenshots are handled the same way. Images from the photo library are encoded the same way too, with these differences:
+
+- A screenshot is shrunk to 2x only when it is the size of a screenshot of the device's own screen: an iPad or 2x screenshot synced from another device keeps its size.
+- Any image is shrunk so its longest edge is at most 3072 pixels. A 48-megapixel camera photo goes as about 7 megapixels; no iPhone or iPad screenshot is that large.
+- HEIC and other formats are sent as PNG or JPEG.
+- Location, date, camera and other EXIF, IPTC and XMP metadata are removed.
+
+Your server should accept both `image/png` and `image/jpeg`.
 
 ## Speech Input
 
@@ -212,7 +219,7 @@ A report holds only what is listed here, and the reporter sees all of it before 
 |---|---|---|
 | Description | Typed or dictated by the reporter. Dictation runs on the device. | Always |
 | Category | Picked by the reporter, from your `CategoriesProviding`. | If you provide categories |
-| Screenshots | Captured by Bugger (see "What the capture includes") or picked from the photo library. The reporter can annotate or remove each one. | If you capture or allow the library |
+| Screenshots | Captured by Bugger (see "What the capture includes") or picked from the photo library: screenshots or photos, without their location or other metadata. The reporter can annotate or remove each one. | If you capture or allow the library |
 | App logs | Your `LogProviding`, trimmed to `maxLogBytes` (see "Logs"). The reporter can read them and leave them out. | If you provide logs |
 | Reporter | `BugReporterProviding` | Anonymous: `id` "anonymous", `displayName` "Anonymous" |
 | Device | `DeviceInfoProviding`: OS name and version, model ("iPhone"), your app's version and build | No device identifier |

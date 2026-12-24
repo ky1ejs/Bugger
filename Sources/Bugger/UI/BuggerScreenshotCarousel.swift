@@ -289,10 +289,11 @@ extension BuggerScreenshotSource {
 
     static var photoLibrary: BuggerScreenshotSource {
         BuggerScreenshotSource(
-            mode: .photoLibrary(matching: .screenshots, library: .shared()),
+            mode: .photoLibrary(matching: .images, library: .shared()),
             addTitle: "Add",
             loadFromPicker: { items in
-                // Screenshots taken on this device are shrunk to 2x like a capture.
+                // Screenshots taken on this device are shrunk to 2x like a capture, and photos to
+                // `BuggerImageEncoding.maxPickedPixelDimension`.
                 let screen = await MainActor.run { BuggerScreenCapture.currentScreen() }
                 var attachments: [BugReportAttachment] = []
                 for item in items {
