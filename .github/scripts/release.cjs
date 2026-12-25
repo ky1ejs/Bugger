@@ -270,14 +270,17 @@ async function release({ github, context, core, exec }, dispatchedKind = "auto")
   const latestTag = tagFor(latest);
 
   const sha = await newestReleasable({ github, context, exec }, latestTag);
-  const { pulls, directCommits } = await changesSince({ github, context, exec }, latestTag, sha);
-
-  const held = context.eventName === "workflow_dispatch" ? null : await heldBack({ github, context }, { pulls, directCommits });
-  if (held) {
-    core.notice(`Nothing published: ${held}. Run the Release workflow by hand to release.`);
-    return;
+  if (context.eventName !== "workflow_dispatch") {
+    // Everything on main counts, not only what passed CI: Build and Test each start a run, so the first one for a
+    // merge that holds releases back would otherwise release the commit before it.
+    const held = await heldBack({ github, context }, await changesSince({ github, context, exec }, latestTag, "HEAD"));
+    if (held) {
+      core.notice(`Nothing published: ${held}. Run the Release workflow by hand to release.`);
+      return;
+    }
   }
 
+  const { pulls, directCommits } = await changesSince({ github, context, exec }, latestTag, sha);
   const kind = dispatchedKind === "auto" ? kindForLabels(pulls.flatMap((pull) => pull.labels)) : dispatchedKind;
   const promoting = kind === "stable" && latest.prerelease.length > 0;
   const packagePulls = pulls.filter((pull) => pull.changesPackage);

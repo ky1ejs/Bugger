@@ -336,6 +336,23 @@ test("a docs PR that the app merged neither ends a pre-release line nor sets off
   assert.deepEqual(repo.tags(), []);
 });
 
+test("a merge holds releases back before its own CI has passed", async () => {
+  const labelled = released("v2.1.0");
+  labelled.merge("Sources/Fix.swift");
+  labelled.merge("Sources/Half.swift", { labels: ["hold-release"], ci: [] });
+  await labelled.run();
+  assert.deepEqual(labelled.tags(), []);
+
+  // hold-release is lifted from a merged PR, and then the app merges, with only one of the CI workflows done.
+  const lifted = released("v2.1.0");
+  const { pull } = lifted.merge("Sources/Feature.swift", { labels: ["hold-release"] });
+  await lifted.run();
+  pull.labels = [];
+  lifted.merge("README.md", { mergedBy: "kylejs-bot[bot]", ci: ["build.yml"] });
+  await lifted.run();
+  assert.deepEqual(lifted.tags(), []);
+});
+
 test("release-stable on a docs PR promotes a pre-release", async () => {
   const repo = released("v2.2.0-beta.2");
   repo.merge("README.md", { labels: ["release-stable"] });
