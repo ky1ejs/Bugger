@@ -13,7 +13,9 @@ updates:
     schedule:
       interval: weekly
     # Wait seven days before proposing a new release, so one that is pulled or found to be compromised in its first
-    # days never reaches a PR. Unset, Dependabot waits only three. Security updates ignore this and arrive at once.
+    # days never reaches a PR. Unset, Dependabot waits only three.
+    # A security fix waits too: GitHub raises no Dependabot alert for an action pinned to a SHA, so the fix arrives
+    # as an ordinary update. To take one sooner, change the pin by hand.
     cooldown:
       default-days: 7
     groups:

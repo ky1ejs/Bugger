@@ -113,5 +113,6 @@ Keep the key only in environments limited to `main`. If it leaks, delete it in t
 - Default workflow permissions are read-only.
 - A tag ruleset blocks creating, updating and deleting all tags, with a bypass for admins and the GitHub Actions app.
 - The repository setting "Allow GitHub Actions to create and approve pull requests" is off. Nothing here needs it, and with it on, any workflow could approve a PR with GitHub Actions' own token.
+- The repository setting "Require actions to be pinned to a full-length commit SHA" is on, so GitHub refuses to run an action named by a tag, which could be moved to other code. Dependabot (`.github/dependabot.yml`) proposes updates to the pins, and each one needs an admin's approval.
 - Immutable releases are on, and nobody has the triage role who shouldn't choose versions.
 - The workflows a release waits for are listed twice: in `release.yml`'s trigger and in `CI_WORKFLOWS` in `release.cjs`. Add a new CI workflow to both.
