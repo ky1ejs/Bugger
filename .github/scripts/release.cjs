@@ -232,11 +232,13 @@ async function mergedByAdmin({ github, context }, number) {
 }
 
 // Why an automatic run must not publish, or null.
-async function heldBack({ github, context }, pulls) {
+async function heldBack({ github, context }, { pulls, directCommits }) {
   for (const { number, labels } of pulls) {
     if (labels.includes(HOLD_LABEL)) return `#${number} has ${HOLD_LABEL}`;
     if (!(await mergedByAdmin({ github, context }, number))) return `#${number} wasn't merged by an admin`;
   }
+  // GitHub shows no PR for it, so nothing says who merged it.
+  if (directCommits.length) return `${directCommits[0].slice(0, 7)} changes the package and has no PR`;
   return null;
 }
 
@@ -270,7 +272,7 @@ async function release({ github, context, core, exec }, dispatchedKind = "auto")
   const sha = await newestReleasable({ github, context, exec }, latestTag);
   const { pulls, directCommits } = await changesSince({ github, context, exec }, latestTag, sha);
 
-  const held = context.eventName === "workflow_dispatch" ? null : await heldBack({ github, context }, pulls);
+  const held = context.eventName === "workflow_dispatch" ? null : await heldBack({ github, context }, { pulls, directCommits });
   if (held) {
     core.notice(`Nothing published: ${held}. Run the Release workflow by hand to release.`);
     return;

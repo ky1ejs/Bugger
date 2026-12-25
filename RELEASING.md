@@ -42,7 +42,7 @@ A PR with a breaking change also updates the README's install snippet to the new
 
 Label a PR `hold-release` before merging it, whatever it changes. Nothing is published while it is unreleased, so later merges wait too. To release them all, run the workflow by hand. The hold ends when that publishes something, so after a hold on a PR that changes nothing in the package, the next package change still waits. Removing the label also ends it.
 
-A PR that no admin merged, such as one merged with the kylejs-bot app's token, is held back the same way. With auto-merge, the person who turned it on counts as the one who merged.
+A PR that no admin merged, such as one merged with the kylejs-bot app's token, is held back the same way, and so is a commit that changes the package and belongs to no PR. That commit counts as a patch. With auto-merge, the person who turned it on counts as the one who merged.
 
 To stop every release, disable the Release workflow in the Actions tab. Enabling it again and running it by hand releases what has merged since.
 

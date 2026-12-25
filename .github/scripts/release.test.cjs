@@ -209,20 +209,23 @@ test("an ignored PR's bump counts once something else causes a release", async (
   assert.deepEqual(repo.tags(), ["v3.0.0"]);
 });
 
-test("a commit whose only PR went into another branch counts as pushed without one", async () => {
-  const repo = released("v2.1.0");
-  repo.merge("Sources/Stacked.swift", { base: "feature", labels: ["breaking-change"] });
-  await repo.run();
-  assert.deepEqual(repo.tags(), ["v2.1.1"]);
+test("a package commit with no PR into main is held, and counts as a patch in a run by hand", async () => {
+  for (const options of [{ pullRequest: false }, { base: "feature", labels: ["breaking-change"] }]) {
+    const repo = released("v2.1.0");
+    repo.merge("Sources/Direct.swift", { squash: true, ...options });
+    await repo.run();
+    assert.deepEqual(repo.tags(), []);
+    assert.match(repo.notices.at(-1), /changes the package and has no PR/);
+    await repo.byHand("auto");
+    assert.deepEqual(repo.tags(), ["v2.1.1"]);
+  }
 });
 
-test("counts squashed PRs, and a commit pushed without a PR as a patch", async () => {
+test("counts squashed PRs", async () => {
   const repo = released("v2.1.0");
-  repo.merge("Sources/Direct.swift", { squash: true, pullRequest: false });
-  await repo.run();
   repo.merge("Sources/Squashed.swift", { squash: true, labels: ["breaking-change"] });
   await repo.run();
-  assert.deepEqual(repo.tags(), ["v2.1.1", "v3.0.0"]);
+  assert.deepEqual(repo.tags(), ["v3.0.0"]);
 });
 
 test("waits until every CI workflow has passed on the commit", async () => {
