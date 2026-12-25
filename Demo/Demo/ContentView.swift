@@ -211,9 +211,29 @@ private func makeDemoBugger() -> Bugger {
         deviceInfoProvider: DefaultDeviceInfoProvider(),
         screenshotProvider: nil,
         categoriesProvider: DemoCategoriesProvider(),
+        logProvider: LogProvider { demoLogs() },
         packer: JSONReportPacker(),
         submitter: NoopReportSubmitter()
     )
+}
+
+/// Sample log lines, standing in for an app's own log store. A real app should leave out
+/// personal data before returning them. `nonisolated`, because the log provider runs off the main actor.
+nonisolated private func demoLogs() -> String {
+    let start = Date().addingTimeInterval(-60)
+    let events = [
+        "[App] Launched",
+        "[Network] GET /settings 200 in 120 ms",
+        "[Settings] Opened",
+        "[Settings] Save tapped",
+        "[Database] Write lock held for 5,012 ms",
+        "[UI] Main thread blocked for 4.9 s",
+    ]
+    return events.enumerated().map { index, event in
+        let time = start.addingTimeInterval(Double(index) * 8)
+        return "\(time.formatted(.iso8601)) \(event)"
+    }
+    .joined(separator: "\n")
 }
 
 private struct DemoCategoriesProvider: CategoriesProviding {

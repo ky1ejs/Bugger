@@ -4,6 +4,8 @@ import Foundation
 ///
 /// The request has one part named `report`, holding the JSON payload (`application/json`),
 /// then one part named `attachment` per attachment file, with its filename and MIME type.
+/// The app's logs, from `Bugger.collectLogs()` packed by `JSONReportPacker`, are labelled
+/// `text/plain; charset=utf-8`; every other attachment is sent with its own `mimeType`.
 /// The payload's `attachments` list names each file by `filename`, which is unique within a
 /// report. See "Sending reports to your server" in the README for the full format.
 ///
@@ -95,7 +97,7 @@ public struct HTTPReportSubmitter: ReportSubmitting {
             try write(
                 "Content-Disposition: form-data; name=\"attachment\"; filename=\"\(quoted(attachment.filename))\"\r\n"
             )
-            try write("Content-Type: \(headerSafe(attachment.mimeType))\r\n\r\n")
+            try write("Content-Type: \(headerSafe(attachment.partContentType ?? attachment.mimeType))\r\n\r\n")
             let input = try FileHandle(forReadingFrom: attachment.fileURL)
             defer { try? input.close() }
             while let chunk = try input.read(upToCount: 1 << 20), !chunk.isEmpty {
