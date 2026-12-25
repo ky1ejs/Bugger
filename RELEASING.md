@@ -6,7 +6,7 @@ So an admin merging a PR that changes the package is the decision to release it,
 
 ## What releases
 
-Only changes to what an app depending on Bugger gets count: `Package.swift`, `Package.resolved` or anything in `Sources/`. A merge that changes only docs, tests, the demo app or CI releases nothing.
+Only changes to what an app depending on Bugger gets count: `Package.swift` or a `Package@swift-*.swift`, `Package.resolved`, or anything in `Sources/`. A merge that changes only docs, tests, the demo app or CI releases nothing.
 
 Each run looks at `main` as it is then, and releases the newest commit that passed both workflows:
 
@@ -40,9 +40,9 @@ A PR with a breaking change also updates the README's install snippet to the new
 
 ## Holding a release back
 
-Label a PR `hold-release` before merging it, whatever it changes. Nothing is published while it is unreleased, so later merges wait too. To release them all, run the workflow by hand.
+Label a PR `hold-release` before merging it, whatever it changes. Nothing is published while it is unreleased, so later merges wait too. To release them all, run the workflow by hand. The hold ends when that publishes something, so after a hold on a PR that changes nothing in the package, the next package change still waits. Removing the label also ends it.
 
-A package PR that no admin merged, such as one merged with the kylejs-bot app's token, is held back the same way. With auto-merge, the person who turned it on counts as the one who merged.
+A PR that no admin merged, such as one merged with the kylejs-bot app's token, is held back the same way. With auto-merge, the person who turned it on counts as the one who merged.
 
 To stop every release, disable the Release workflow in the Actions tab. Enabling it again and running it by hand releases what has merged since.
 
@@ -95,10 +95,10 @@ The key is shared, so anyone who reads it from one repository could approve PRs,
 - A tag ruleset on all tags that blocks creating, updating and deleting them, with a bypass only for admins and the GitHub Actions app. SwiftPM reads a tag with or without the `v` as a version, so `v*` alone isn't enough. The Release workflow creates release tags with GitHub Actions' own token.
 - Read-only default workflow permissions, and every workflow that runs a PR's code asking for no write access, so a PR's checks can't use the GitHub Actions bypass to create a tag or set the `review-gate` status.
 
-With all three, and only admins with write access, a leaked key can't create or move a tag, or get anyone else's code merged. It can still do these, each with code that only admins pushed:
+With all three, and only admins with write access, a leaked key can't create or move a tag, or get code merged that no admin pushed or approved. It can still:
 
-- Merge an admin's open PR once its checks pass, because the review gate lets those through without a review. The Release workflow holds back what the app merged, so it isn't published until an admin runs the workflow by hand.
-- Change labels, on merged PRs too. So it can lift `hold-release` from a PR an admin merged, or change the version a release gets. Disabling the Release workflow is the one hold it can't lift. Anyone with the triage role can do the same.
+- Merge an open PR that passes the review gate, which is any that only admins pushed to or that an admin approved. Nothing is published after such a merge until someone runs the workflow by hand.
+- Change labels, on merged PRs too. So it can lift `hold-release` from a PR an admin merged, which the next merge by an admin then releases, or change the version a release gets. Disabling the Release workflow is the one hold it can't lift. Anyone with the triage role can do the same.
 - Edit a release's title and notes, or delete the release. With immutable releases on, it can't add files to one.
 
 Without the rulesets it can also merge a fork's PR and create any tag.

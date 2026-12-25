@@ -105,7 +105,8 @@ function released(tag) {
   let number = 0;
 
   // Commits a change to `file` as a PR merged with a merge commit, or squashed. CI passes on it unless ci says otherwise.
-  const merge = (file, { labels = [], squash = false, pullRequest = true, base = "main", mergedBy = "owner", ci = release.CI_WORKFLOWS } = {}) => {
+  // rebasedWith makes it another commit of that merge's PR.
+  const merge = (file, { labels = [], squash = false, pullRequest = true, base = "main", mergedBy = "owner", rebasedWith, ci = release.CI_WORKFLOWS } = {}) => {
     number += 1;
     if (!squash) git("switch", "--quiet", "-c", `pr-${number}`);
     fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
@@ -117,11 +118,11 @@ function released(tag) {
       git("merge", "--quiet", "--no-ff", "--message", `Merge ${number}`, `pr-${number}`);
     }
     const sha = git("rev-parse", "HEAD");
-    const pull = { number, merged_at: "2026-12-25T00:00:00Z", base: { ref: base }, labels: labels.map((name) => ({ name })) };
-    mergers[number] = mergedBy && { login: mergedBy };
-    if (pullRequest) pullsBySha[sha] = pull;
+    if (rebasedWith) pullsBySha[sha] = rebasedWith.pull;
+    else if (pullRequest) pullsBySha[sha] = { number, merged_at: "2026-12-25T00:00:00Z", base: { ref: base }, labels: labels.map((name) => ({ name })) };
+    if (!rebasedWith) mergers[number] = mergedBy && { login: mergedBy };
     passed[sha] = ci;
-    return { sha, pull };
+    return { sha, pull: pullsBySha[sha] };
   };
 
   const github = {
@@ -285,18 +286,51 @@ test("hold-release works on a PR that would cause no release itself", async () =
   }
 });
 
-test("a package PR that no admin merged is held until a run by hand", async () => {
+test("a rebased PR changes the package if any of its commits does", async () => {
+  for (const files of [["README.md", "Sources/A.swift"], ["Sources/A.swift", "README.md"]]) {
+    for (const [mergedBy, expected] of [["owner", ["v2.2.0"]], ["kylejs-bot[bot]", []]]) {
+      const repo = released("v2.1.0");
+      const first = repo.merge(files[0], { squash: true, labels: ["enhancement"], mergedBy, ci: [] });
+      repo.merge(files[1], { squash: true, rebasedWith: first });
+      await repo.run();
+      assert.deepEqual(repo.tags(), expected);
+      await repo.byHand("auto");
+      assert.deepEqual(repo.tags(), ["v2.2.0"]);
+    }
+  }
+});
+
+test("a version-specific manifest is part of the package", async () => {
+  const repo = released("v2.1.0");
+  repo.merge("Package@swift-6.2.swift");
+  await repo.run();
+  assert.deepEqual(repo.tags(), ["v2.1.1"]);
+});
+
+test("a PR that no admin merged is held until a run by hand", async () => {
   for (const mergedBy of ["kylejs-bot[bot]", "collaborator", null]) {
     const repo = released("v2.1.0");
-    repo.merge("README.md", { mergedBy });
     repo.merge("Sources/Feature.swift", { labels: ["enhancement"], mergedBy });
     repo.merge("Sources/Fix.swift");
     await repo.run();
     assert.deepEqual(repo.tags(), []);
-    assert.match(repo.notices.at(-1), /#2 wasn't merged by an admin/);
+    assert.match(repo.notices.at(-1), /#1 wasn't merged by an admin/);
     await repo.byHand("auto");
     assert.deepEqual(repo.tags(), ["v2.2.0"]);
   }
+});
+
+test("a docs PR that the app merged neither ends a pre-release line nor sets off a release", async () => {
+  const beta = released("v2.2.0-beta.2");
+  beta.merge("README.md", { labels: ["release-stable"], mergedBy: "kylejs-bot[bot]" });
+  await beta.run();
+  assert.deepEqual(beta.tags(), []);
+
+  const repo = released("v2.1.0");
+  repo.merge("Sources/Feature.swift");
+  repo.merge("README.md", { mergedBy: "kylejs-bot[bot]" });
+  await repo.run();
+  assert.deepEqual(repo.tags(), []);
 });
 
 test("release-stable on a docs PR promotes a pre-release", async () => {

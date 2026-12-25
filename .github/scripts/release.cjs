@@ -9,7 +9,7 @@
 const CI_WORKFLOWS = ["build.yml", "test.yml"];
 // What an app that depends on Bugger gets. A commit that changes none of these, such as docs, tests, the demo app
 // or CI, releases nothing.
-const PACKAGE_PATHS = ["Package.swift", "Package.resolved", "Sources"];
+const PACKAGE_PATHS = ["Package.swift", "Package@swift-*.swift", "Package.resolved", "Sources"];
 const DEFAULT_PRERELEASE_ID = "beta";
 
 // Labels on merged PRs that raise the bump above patch. They match the categories in .github/release.yml.
@@ -209,7 +209,9 @@ async function changesSince({ github, context, exec }, fromTag, head) {
     const merged = data.filter((pull) => pull.merged_at && pull.base.ref === context.payload.repository.default_branch);
     if (!merged.length && changesPackage) directCommits.push(sha);
     for (const { number, labels } of merged) {
-      pulls.set(number, { number, labels: labels.map((label) => label.name), changesPackage });
+      // A PR merged by rebase has several commits on main, and any of them can change the package.
+      const before = pulls.get(number)?.changesPackage ?? false;
+      pulls.set(number, { number, labels: labels.map((label) => label.name), changesPackage: before || changesPackage });
     }
   }
   return { pulls: [...pulls.values()], directCommits };
@@ -231,9 +233,9 @@ async function mergedByAdmin({ github, context }, number) {
 
 // Why an automatic run must not publish, or null.
 async function heldBack({ github, context }, pulls) {
-  for (const { number, labels, changesPackage } of pulls) {
+  for (const { number, labels } of pulls) {
     if (labels.includes(HOLD_LABEL)) return `#${number} has ${HOLD_LABEL}`;
-    if (changesPackage && !(await mergedByAdmin({ github, context }, number))) return `#${number} wasn't merged by an admin`;
+    if (!(await mergedByAdmin({ github, context }, number))) return `#${number} wasn't merged by an admin`;
   }
   return null;
 }

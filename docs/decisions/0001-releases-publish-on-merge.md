@@ -14,7 +14,7 @@ There is no release PR. The Release workflow tags and publishes the newest commi
 ## Reason
 
 - **Letting the release PR through unapproved needs a weaker rule somewhere.** Its approval would have to come from GitHub Actions' own token, which means letting any workflow approve PRs, or from a second app with its own key, or the ruleset would ask for no approval on any PR. A release that changes no file needs none of these.
-- **Publishing no longer depends on the kylejs-bot app.** The Release workflow doesn't hold its key, so a missing key can't stop a release. What the app merges is held back, so a leaked key can't publish by merging.
+- **Publishing no longer depends on the kylejs-bot app.** The Release workflow doesn't hold its key, so a missing key can't stop a release. Nothing is published after a merge by the app until someone runs the workflow by hand.
 - **A release PR that merges itself decides nothing.** The PR that changed the package was already gated.
 
 The cost: nobody sees the version before it is published, so a breaking change merged without its label goes out as a patch, and a published version stays. And labels, which the app's key and the triage role can change, now decide the version with no approval after them. `RELEASING.md` lists what a leaked key can still do, and the rulesets it requires matter more than before.
