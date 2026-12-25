@@ -2,7 +2,7 @@
 
 Releases publish themselves. When a merge to `main` changes the package and the Build and Test workflows pass on it, the Release workflow (`.github/workflows/release.yml`) tags that commit `v<version>` and publishes a GitHub release with notes generated from the merged PRs. Nobody approves or merges a release, and nobody tags by hand.
 
-So merging a PR that changes the package is the decision to release it, and its labels must be right before it merges. `docs/decisions/0001-releases-publish-on-merge.md` has the reason.
+So an admin merging a PR that changes the package is the decision to release it, and its labels must be right before it merges. `docs/decisions/0001-releases-publish-on-merge.md` has the reason.
 
 ## What releases
 
@@ -13,6 +13,7 @@ Each run looks at `main` as it is then, and releases the newest commit that pass
 - Merges far enough apart each get their own version, once their own CI passes.
 - Merges close together can share one. If the later merge passes CI first, one version covers both, with the larger bump.
 - A merge whose CI fails isn't released. It goes out with the next merge that passes, or once a re-run of its failed jobs passes.
+- A release that GitHub refuses, which can happen when a later merge changed a workflow file before it ran, goes out with the next commit that passes.
 
 ## How the version is chosen
 
@@ -21,7 +22,7 @@ Each PR's labels set its bump:
 - `Semver-Major` or `breaking-change`: major.
 - `Semver-Minor` or `enhancement`: minor.
 - Anything else: patch.
-- `ignore-for-release`: the PR doesn't cause a release and is left out of the notes. Its code still ships in the next one.
+- `ignore-for-release`: the PR causes no release and is left out of the notes. Its code still ships in the next one, and its bump label still counts.
 
 The largest bump among the PRs merged since the latest `v<semver>` tag is applied to that tag:
 
@@ -34,12 +35,14 @@ A PR with a breaking change also updates the README's install snippet to the new
 
 ## Pre-releases
 
-- To start a pre-release line, label a PR `release-prerelease` before merging it. 2.1.0 with a minor change becomes 2.2.0-beta.1, and later merges continue with 2.2.0-beta.2.
-- To end one, label a PR `release-stable`, or, with nothing left to merge, run the workflow by hand with kind `stable`. Either makes 2.2.0-beta.2 into 2.2.0.
+- To start a pre-release line, label the PR that changes the package `release-prerelease` before merging it. 2.1.0 with a minor change becomes 2.2.0-beta.1, and later merges continue with 2.2.0-beta.2.
+- To end one, label a PR `release-stable`, whatever it changes, or, with nothing left to merge, run the workflow by hand with kind `stable`. Either makes 2.2.0-beta.2 into 2.2.0.
 
 ## Holding a release back
 
-Label a PR `hold-release` before merging it. Nothing is published while it is unreleased, so later merges wait too. To release them all, run the workflow by hand.
+Label a PR `hold-release` before merging it, whatever it changes. Nothing is published while it is unreleased, so later merges wait too. To release them all, run the workflow by hand.
+
+A package PR that no admin merged, such as one merged with the kylejs-bot app's token, is held back the same way. With auto-merge, the person who turned it on counts as the one who merged.
 
 To stop every release, disable the Release workflow in the Actions tab. Enabling it again and running it by hand releases what has merged since.
 
@@ -51,7 +54,7 @@ Run the Release workflow on `main`, from the Actions tab or with:
 gh workflow run release.yml --repo ky1ejs/Bugger -f kind=auto
 ```
 
-It does what an automatic run does, except that it also releases what `hold-release` holds back, and a kind of `stable` or `prerelease` overrides the PRs' labels. It still releases only a commit that passed CI.
+It does what an automatic run does, except that it also releases what is held back, and a kind of `stable` or `prerelease` overrides the PRs' labels. It still releases only a commit that passed CI. Runs queue, so an automatic run already waiting goes first: to be sure of a pre-release, use the label.
 
 ## Approvals and checks
 
@@ -82,7 +85,7 @@ It needs no app and no secret. It tags with GitHub Actions' own token, which onl
 
 ### The kylejs-bot app
 
-kylejs-bot is one GitHub App shared by the owner's personal repositories, installed only on the repositories that use it. It has read and write access to contents and to pull requests, and no other access, so it can't change a workflow file, the token permissions one asks for, or a commit status. It can't start the Release workflow either. Its approvals count toward the required review only with write access to contents. With pull requests alone, GitHub shows the approval but still asks for one.
+kylejs-bot is one GitHub App shared by the owner's personal repositories, installed only on the repositories that use it. It has read and write access to contents and to pull requests, and no other access, so it can't change a workflow file, the token permissions one asks for, or a commit status. Its approvals count toward the required review only with write access to contents. With pull requests alone, GitHub shows the approval but still asks for one.
 
 Each run asks for a token for this repository alone. The app's client ID is the repository variable `KYLEJS_BOT_CLIENT_ID`, and its private key is the `KYLEJS_BOT_APP_PRIVATE_KEY` secret of this repository's `kylejs-bot` environment. That environment must be limited to the `main` branch, so no workflow on another branch can use the key. Create the environment and limit it before adding the secret: GitHub creates a missing environment, with no branch limit, the first time a workflow names it. Without the variable and the key, nothing is approved. The review gate and the Release workflow work without them.
 
@@ -92,7 +95,15 @@ The key is shared, so anyone who reads it from one repository could approve PRs,
 - A tag ruleset on all tags that blocks creating, updating and deleting them, with a bypass only for admins and the GitHub Actions app. SwiftPM reads a tag with or without the `v` as a version, so `v*` alone isn't enough. The Release workflow creates release tags with GitHub Actions' own token.
 - Read-only default workflow permissions, and every workflow that runs a PR's code asking for no write access, so a PR's checks can't use the GitHub Actions bypass to create a tag or set the `review-gate` status.
 
-With all three, and only admins with write access, a leaked key can't create or move a tag, or get a PR merged, and so released, without an admin. Without them it can do both, and a PR it merges is published within minutes. Keep the key only in environments limited to `main`. If it leaks, delete it in the app's settings and set a new one everywhere.
+With all three, and only admins with write access, a leaked key can't create or move a tag, or get anyone else's code merged. It can still do these, each with code that only admins pushed:
+
+- Merge an admin's open PR once its checks pass, because the review gate lets those through without a review. The Release workflow holds back what the app merged, so it isn't published until an admin runs the workflow by hand.
+- Change labels, on merged PRs too. So it can lift `hold-release` from a PR an admin merged, or change the version a release gets. Disabling the Release workflow is the one hold it can't lift. Anyone with the triage role can do the same.
+- Edit a release's title and notes, or delete the release. With immutable releases on, it can't add files to one.
+
+Without the rulesets it can also merge a fork's PR and create any tag.
+
+Keep the key only in environments limited to `main`. If it leaks, delete it in the app's settings and set a new one everywhere.
 
 ## Requirements
 
@@ -102,4 +113,5 @@ With all three, and only admins with write access, a leaked key can't create or 
 - Default workflow permissions are read-only.
 - A tag ruleset blocks creating, updating and deleting all tags, with a bypass for admins and the GitHub Actions app.
 - The repository setting "Allow GitHub Actions to create and approve pull requests" is off. Nothing here needs it, and with it on, any workflow could approve a PR with GitHub Actions' own token.
+- Immutable releases are on, and nobody has the triage role who shouldn't choose versions.
 - The workflows a release waits for are listed twice: in `release.yml`'s trigger and in `CI_WORKFLOWS` in `release.cjs`. Add a new CI workflow to both.

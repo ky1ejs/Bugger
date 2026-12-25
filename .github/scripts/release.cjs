@@ -15,9 +15,9 @@ const DEFAULT_PRERELEASE_ID = "beta";
 // Labels on merged PRs that raise the bump above patch. They match the categories in .github/release.yml.
 const MAJOR_LABELS = ["Semver-Major", "breaking-change"];
 const MINOR_LABELS = ["Semver-Minor", "enhancement"];
-// A merged PR with this label is left out of the release, as it is left out of the release notes.
+// A merged PR with this label causes no release and is left out of the release notes. Its code ships in the next one.
 const IGNORE_LABEL = "ignore-for-release";
-// While a merged PR with this label is unreleased, nothing is published until someone runs the workflow by hand.
+// While any merged PR with this label is unreleased, nothing is published until someone runs the workflow by hand.
 const HOLD_LABEL = "hold-release";
 // Labels on a merged PR that make its release a stable one or a pre-release.
 const STABLE_LABEL = "release-stable";
@@ -197,20 +197,45 @@ async function newestReleasable({ github, context, exec }, latestTag) {
   return gitOutput(exec, ["rev-list", "-1", latestTag]);
 }
 
-// The PRs merged into main after `fromTag` up to `head` that change the package, read from main's first-parent history.
-// A commit pushed to main without a PR counts as a patch.
+// The PRs merged into main after `fromTag` up to `head`, read from main's first-parent history, and the commits
+// pushed to main without a PR that change the package.
 async function changesSince({ github, context, exec }, fromTag, head) {
   const pulls = new Map();
   const directCommits = [];
   for (const sha of await gitLines(exec, ["rev-list", "--first-parent", `${fromTag}..${head}`])) {
     // Against its first parent, a merge commit shows everything its PR changed on main.
-    if (!(await gitOutput(exec, ["diff", "--name-only", `${sha}^1`, sha, "--", ...PACKAGE_PATHS]))) continue;
+    const changesPackage = (await gitOutput(exec, ["diff", "--name-only", `${sha}^1`, sha, "--", ...PACKAGE_PATHS])) !== "";
     const { data } = await github.rest.repos.listPullRequestsAssociatedWithCommit({ ...context.repo, commit_sha: sha });
     const merged = data.filter((pull) => pull.merged_at && pull.base.ref === context.payload.repository.default_branch);
-    if (!merged.length) directCommits.push(sha);
-    for (const pull of merged) pulls.set(pull.number, { number: pull.number, labels: pull.labels.map((label) => label.name) });
+    if (!merged.length && changesPackage) directCommits.push(sha);
+    for (const { number, labels } of merged) {
+      pulls.set(number, { number, labels: labels.map((label) => label.name), changesPackage });
+    }
   }
   return { pulls: [...pulls.values()], directCommits };
+}
+
+// Whether an admin merged the PR, or set the auto-merge that did. The kylejs-bot app can merge a PR that passed the
+// review gate, and merging is the decision to release, so its merges wait for a run by hand.
+async function mergedByAdmin({ github, context }, number) {
+  const { data: pull } = await github.rest.pulls.get({ ...context.repo, pull_number: number });
+  if (!pull.merged_by) return false;
+  try {
+    const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username: pull.merged_by.login });
+    return data.permission === "admin";
+  } catch (error) {
+    if (error.status !== 404) throw error; // 404: not a user, such as an app.
+    return false;
+  }
+}
+
+// Why an automatic run must not publish, or null.
+async function heldBack({ github, context }, pulls) {
+  for (const { number, labels, changesPackage } of pulls) {
+    if (labels.includes(HOLD_LABEL)) return `#${number} has ${HOLD_LABEL}`;
+    if (changesPackage && !(await mergedByAdmin({ github, context }, number))) return `#${number} wasn't merged by an admin`;
+  }
+  return null;
 }
 
 async function ensureLabels({ github, context }) {
@@ -231,7 +256,7 @@ async function ensureLabels({ github, context }) {
 }
 
 // Tags and publishes the newest commit on main that passed CI, if the package changed since the latest tag.
-// A run by hand also releases what hold-release holds back, and its kind overrides the PRs' labels.
+// A run by hand also releases what is held back, and its kind overrides the PRs' labels.
 async function release({ github, context, core, exec }, dispatchedKind = "auto") {
   await ensureLabels({ github, context });
 
@@ -241,25 +266,25 @@ async function release({ github, context, core, exec }, dispatchedKind = "auto")
   const latestTag = tagFor(latest);
 
   const sha = await newestReleasable({ github, context, exec }, latestTag);
-  const changes = await changesSince({ github, context, exec }, latestTag, sha);
-  const pulls = changes.pulls.filter((pull) => !pull.labels.includes(IGNORE_LABEL));
+  const { pulls, directCommits } = await changesSince({ github, context, exec }, latestTag, sha);
 
-  const byHand = context.eventName === "workflow_dispatch";
-  const held = changes.pulls.filter((pull) => pull.labels.includes(HOLD_LABEL));
-  if (held.length && !byHand) {
-    const numbers = held.map((pull) => `#${pull.number}`).join(", ");
-    core.notice(`Nothing published: ${numbers} has ${HOLD_LABEL}. Run the Release workflow by hand to release.`);
+  const held = context.eventName === "workflow_dispatch" ? null : await heldBack({ github, context }, pulls);
+  if (held) {
+    core.notice(`Nothing published: ${held}. Run the Release workflow by hand to release.`);
     return;
   }
 
   const kind = dispatchedKind === "auto" ? kindForLabels(pulls.flatMap((pull) => pull.labels)) : dispatchedKind;
   const promoting = kind === "stable" && latest.prerelease.length > 0;
-  if (!pulls.length && !changes.directCommits.length && !promoting) {
+  const packagePulls = pulls.filter((pull) => pull.changesPackage);
+  const causesRelease = packagePulls.some((pull) => !pull.labels.includes(IGNORE_LABEL)) || directCommits.length > 0;
+  if (!causesRelease && !promoting) {
     core.notice(`Nothing published: the package hasn't changed since ${latestTag}, up to ${sha.slice(0, 7)}, the newest commit that passed CI.`);
     return;
   }
 
-  const version = nextVersion(latest, largestBump(pulls.map((pull) => bumpForLabels(pull.labels))), kind);
+  // An ignored PR's code ships too, so its bump counts.
+  const version = nextVersion(latest, largestBump(packagePulls.map((pull) => bumpForLabels(pull.labels))), kind);
   const tag = tagFor(version);
   const prerelease = version.prerelease.length > 0;
   // A pre-release's notes cover what changed since the tag before it.

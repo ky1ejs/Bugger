@@ -30,15 +30,16 @@ jobs:
          github.event.workflow_run.conclusion == 'success' &&
          github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
-    # Runs queue rather than overlap, so two never pick the same version. A queued run that a newer one replaces is
-    # fine: each run releases whatever main has ready.
+    # Runs queue rather than overlap, so two never pick the same version. queue: max keeps every waiting run, where
+    # the default would let an automatic run replace a waiting run by hand and lose its kind.
     concurrency:
       group: release
+      queue: max
       cancel-in-progress: false
     permissions:
       contents: write # Create the tag and the release.
       actions: read # Read whether Build and Test passed.
-      pull-requests: read # Read the merged PRs' labels.
+      pull-requests: read # Read the merged PRs' labels and who merged them.
       issues: write # Create the release labels.
     steps:
       - uses: actions/checkout@v6

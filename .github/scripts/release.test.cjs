@@ -99,12 +99,13 @@ function released(tag) {
 
   const pullsBySha = {};
   const passed = {}; // The CI workflows that passed, by commit.
+  const mergers = {}; // Who merged each PR.
   const releases = [];
   const notices = [];
   let number = 0;
 
   // Commits a change to `file` as a PR merged with a merge commit, or squashed. CI passes on it unless ci says otherwise.
-  const merge = (file, { labels = [], squash = false, pullRequest = true, ci = release.CI_WORKFLOWS } = {}) => {
+  const merge = (file, { labels = [], squash = false, pullRequest = true, base = "main", mergedBy = "owner", ci = release.CI_WORKFLOWS } = {}) => {
     number += 1;
     if (!squash) git("switch", "--quiet", "-c", `pr-${number}`);
     fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
@@ -116,7 +117,8 @@ function released(tag) {
       git("merge", "--quiet", "--no-ff", "--message", `Merge ${number}`, `pr-${number}`);
     }
     const sha = git("rev-parse", "HEAD");
-    const pull = { number, merged_at: "2026-12-25T00:00:00Z", base: { ref: "main" }, labels: labels.map((name) => ({ name })) };
+    const pull = { number, merged_at: "2026-12-25T00:00:00Z", base: { ref: base }, labels: labels.map((name) => ({ name })) };
+    mergers[number] = mergedBy && { login: mergedBy };
     if (pullRequest) pullsBySha[sha] = pull;
     passed[sha] = ci;
     return { sha, pull };
@@ -132,12 +134,17 @@ function released(tag) {
       },
       repos: {
         listPullRequestsAssociatedWithCommit: async ({ commit_sha }) => ({ data: pullsBySha[commit_sha] ? [pullsBySha[commit_sha]] : [] }),
+        getCollaboratorPermissionLevel: async ({ username }) => {
+          if (username.endsWith("[bot]")) throw Object.assign(new Error("Not Found"), { status: 404 });
+          return { data: { permission: username === "owner" ? "admin" : "write" } };
+        },
         createRelease: async (args) => {
           git("tag", args.tag_name, args.target_commitish);
           releases.push(args);
           return { data: { html_url: "https://example.com/release" } };
         },
       },
+      pulls: { get: async ({ pull_number }) => ({ data: { merged_by: mergers[pull_number] } }) },
       issues: { createLabel: async () => {} },
     },
   };
@@ -186,6 +193,24 @@ test("publishes nothing for changes outside the package or labelled ignore-for-r
   assert.deepEqual(repo.tags(), []);
 
   repo.merge("Package.swift");
+  await repo.run();
+  assert.deepEqual(repo.tags(), ["v2.1.1"]);
+});
+
+test("an ignored PR's bump counts once something else causes a release", async () => {
+  const repo = released("v2.1.0");
+  repo.merge("Sources/Break.swift", { labels: ["breaking-change", "ignore-for-release"] });
+  repo.merge("Demo/App.swift", { labels: ["enhancement"] });
+  await repo.run();
+  assert.deepEqual(repo.tags(), []);
+  repo.merge("Sources/Fix.swift");
+  await repo.run();
+  assert.deepEqual(repo.tags(), ["v3.0.0"]);
+});
+
+test("a commit whose only PR went into another branch counts as pushed without one", async () => {
+  const repo = released("v2.1.0");
+  repo.merge("Sources/Stacked.swift", { base: "feature", labels: ["breaking-change"] });
   await repo.run();
   assert.deepEqual(repo.tags(), ["v2.1.1"]);
 });
@@ -250,12 +275,35 @@ test("hold-release holds back every later merge until a run by hand", async () =
   assert.deepEqual(repo.tags(), ["v2.2.0", "v2.2.1"]);
 });
 
-test("hold-release holds a PR that ignore-for-release leaves out", async () => {
-  const repo = released("v2.1.0");
-  repo.merge("Sources/Half.swift", { labels: ["ignore-for-release", "hold-release"] });
-  repo.merge("Sources/Fix.swift");
+test("hold-release works on a PR that would cause no release itself", async () => {
+  for (const [file, labels] of [["Sources/Half.swift", ["ignore-for-release", "hold-release"]], ["Demo/App.swift", ["hold-release"]]]) {
+    const repo = released("v2.1.0");
+    repo.merge(file, { labels });
+    repo.merge("Sources/Fix.swift");
+    await repo.run();
+    assert.deepEqual(repo.tags(), []);
+  }
+});
+
+test("a package PR that no admin merged is held until a run by hand", async () => {
+  for (const mergedBy of ["kylejs-bot[bot]", "collaborator", null]) {
+    const repo = released("v2.1.0");
+    repo.merge("README.md", { mergedBy });
+    repo.merge("Sources/Feature.swift", { labels: ["enhancement"], mergedBy });
+    repo.merge("Sources/Fix.swift");
+    await repo.run();
+    assert.deepEqual(repo.tags(), []);
+    assert.match(repo.notices.at(-1), /#2 wasn't merged by an admin/);
+    await repo.byHand("auto");
+    assert.deepEqual(repo.tags(), ["v2.2.0"]);
+  }
+});
+
+test("release-stable on a docs PR promotes a pre-release", async () => {
+  const repo = released("v2.2.0-beta.2");
+  repo.merge("README.md", { labels: ["release-stable"] });
   await repo.run();
-  assert.deepEqual(repo.tags(), []);
+  assert.deepEqual(repo.tags(), ["v2.2.0"]);
 });
 
 test("a PR's label starts a pre-release line, later merges continue it, and a label or a run by hand ends it", async () => {
