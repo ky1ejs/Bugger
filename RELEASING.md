@@ -40,7 +40,7 @@ A PR with a breaking change also updates the README's install snippet to the new
 
 ## Holding a release back
 
-Label a PR `hold-release` before merging it, whatever it changes. Nothing is published while it is unreleased, so later merges wait too, and so do earlier ones whose CI hasn't finished. To release them all, run the workflow by hand. The hold ends when that publishes something, so after a hold on a PR that changes nothing in the package, the next package change still waits. Removing the label also ends it.
+Label a PR `hold-release` before merging it, whatever it changes. Nothing is published while it is unreleased, so later merges wait too, and so do earlier ones whose CI hasn't finished. To release them all, run the workflow by hand. The hold ends when a release that includes the PR is published. A run by hand before the PR's own CI passes, or with nothing in the package to release, leaves it in place. Removing the label also ends it.
 
 A PR that no admin merged, such as one merged with the kylejs-bot app's token, is held back the same way, and so is a commit that changes the package and belongs to no PR. That commit counts as a patch. With auto-merge, the person who turned it on counts as the one who merged.
 
@@ -98,7 +98,7 @@ The key is shared, so anyone who reads it from one repository could approve PRs,
 With all three, and only admins with write access, a leaked key can't create or move a tag, or get code merged that no admin pushed or approved. It can still:
 
 - Merge an open PR that passes the review gate, which is any that only admins pushed to or that an admin approved. Nothing is published after such a merge until someone runs the workflow by hand.
-- Change labels, on merged PRs too. So it can lift `hold-release` from a PR an admin merged, which the next automatic run then releases, or change the version a release gets. Disabling the Release workflow is the one hold it can't lift. Anyone with the triage role can do the same.
+- Change labels, on merged PRs too. So it can lift `hold-release` from a PR an admin merged, which the next automatic run then releases, change the version a release gets, or, with `release-stable` added or `ignore-for-release` removed, make the next automatic run publish. Only code an admin merged goes out this way. Disabling the Release workflow is the one hold it can't lift. Anyone with the triage role can do the same.
 - Edit a release's title and notes, or delete the release. With immutable releases on, it can't add files to one.
 
 Without the rulesets it can also merge a fork's PR and create any tag.
