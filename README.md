@@ -20,7 +20,7 @@ Bugger lets people report bugs and send feedback from inside your iOS app. They 
 Add Bugger with Swift Package Manager. In Xcode, choose File > Add Package Dependencies and enter `https://github.com/ky1ejs/Bugger`. Or add it in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/ky1ejs/Bugger", exact: "2.1.0")
+.package(url: "https://github.com/ky1ejs/Bugger", from: "2.1.0")
 ```
 
 Versions 0.x and 1.0.0 are an older, unrelated API.
