@@ -1,33 +1,31 @@
 // Release automation for Bugger, run by .github/workflows/release.yml through actions/github-script.
 //
-// The version pinned in the README's install snippet is the version to release:
-// - After each merge to main, `prepareReleasePR` opens or updates the release PR, which bumps that pin.
-// - When the release PR merges, `publish` sees an untagged pin, tags it and publishes a GitHub release.
+// Once CI passes on a commit on main, `release` tags it and publishes a GitHub release, if the package changed since
+// the latest tag. The latest tag and the labels of the PRs merged since decide the version. See RELEASING.md.
 //
-// The pure functions at the top are tested by release.test.cjs (`node --test .github/scripts/release.test.cjs`).
+// Tested by release.test.cjs (`node --test .github/scripts/release.test.cjs`).
 
-const fs = require("node:fs");
-
-const RELEASE_BRANCH = "release/next";
-const README_PATH = "README.md";
+// The workflows that must pass on a commit on main before it is released. release.yml runs when either completes.
+const CI_WORKFLOWS = ["build.yml", "test.yml"];
 // What an app that depends on Bugger gets. A commit that changes none of these, such as docs, tests, the demo app
 // or CI, releases nothing.
-const PACKAGE_PATHS = ["Package.swift", "Package.resolved", "Sources"];
+const PACKAGE_PATHS = ["Package.swift", "Package@swift-*.swift", "Package.resolved", "Sources"];
 const DEFAULT_PRERELEASE_ID = "beta";
 
 // Labels on merged PRs that raise the bump above patch. They match the categories in .github/release.yml.
 const MAJOR_LABELS = ["Semver-Major", "breaking-change"];
 const MINOR_LABELS = ["Semver-Minor", "enhancement"];
-// A merged PR with this label is left out of the release, as it is left out of the release notes.
+// A merged PR with this label causes no release and is left out of the release notes. Its code ships in the next one.
 const IGNORE_LABEL = "ignore-for-release";
-// Labels on the release PR that choose a stable release or a pre-release.
+// While any merged PR with this label is unreleased, nothing is published until someone runs the workflow by hand.
+const HOLD_LABEL = "hold-release";
+// Labels on a merged PR that make its release a stable one or a pre-release.
 const STABLE_LABEL = "release-stable";
 const PRERELEASE_LABEL = "release-prerelease";
 
 const BUMP_RANK = { patch: 0, minor: 1, major: 2 };
 
 const VERSION_PATTERN = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
-const README_PIN_PATTERN = /(\.package\(url: "https:\/\/github\.com\/ky1ejs\/Bugger", exact: ")([^"]+)("\))/;
 
 function parseVersion(text) {
   const match = VERSION_PATTERN.exec(text);
@@ -150,26 +148,11 @@ function kindForLabels(labels) {
   const stable = labels.includes(STABLE_LABEL);
   const prerelease = labels.includes(PRERELEASE_LABEL);
   if (stable && prerelease) {
-    throw new Error(`The release PR has both ${STABLE_LABEL} and ${PRERELEASE_LABEL}. Remove one of them.`);
+    throw new Error(`The PRs in this release have both ${STABLE_LABEL} and ${PRERELEASE_LABEL}. Remove one, then run the Release workflow.`);
   }
   if (stable) return "stable";
   if (prerelease) return "prerelease";
   return "auto";
-}
-
-function readmePin(readme) {
-  const match = README_PIN_PATTERN.exec(readme);
-  if (!match) throw new Error(`${README_PATH} has no install snippet pinned with exact: "<version>".`);
-  return match[2];
-}
-
-function withReadmePin(readme, version) {
-  readmePin(readme);
-  return readme.replace(README_PIN_PATTERN, (_, start, __, end) => `${start}${version}${end}`);
-}
-
-function escapeRegExp(text) {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 // ---- GitHub side ----
@@ -179,8 +162,8 @@ async function gitOutput(exec, args) {
   return stdout.trim();
 }
 
-async function gitTags(exec) {
-  const output = await gitOutput(exec, ["tag", "--list"]);
+async function gitLines(exec, args) {
+  const output = await gitOutput(exec, args);
   return output ? output.split("\n") : [];
 }
 
@@ -188,63 +171,135 @@ function tagFor(version) {
   return `v${formatVersion(version)}`;
 }
 
-// A release PR merged before the workflow updated it for the newest merge could carry too small a version,
-// such as a patch for a release that holds a breaking change. Refuse it, so the release-pr job proposes the right one.
-// A pin changed by any other PR is taken as written.
-async function refuseStaleReleasePR({ github, context, exec }, sha, version) {
-  const { data } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
-    owner: context.repo.owner,
-    repo: context.repo.repo,
-    commit_sha: sha,
-  });
-  const releasePR = data.find((pull) => pull.merged_at && pull.head.ref === RELEASE_BRANCH);
-  if (!releasePR) return;
+async function passedCI({ github, context }, sha) {
+  for (const workflow_id of CI_WORKFLOWS) {
+    const { data } = await github.rest.actions.listWorkflowRuns({
+      ...context.repo,
+      workflow_id,
+      head_sha: sha,
+      // The run for the merge itself. A PR's run on the same commit doesn't count.
+      event: "push",
+      branch: context.payload.repository.default_branch,
+      status: "success",
+      per_page: 1,
+    });
+    if (!data.total_count) return false;
+  }
+  return true;
+}
 
-  const kind = kindForLabels(releasePR.labels.map((label) => label.name));
-  const { version: expected } = await plannedVersion({ github, context, exec }, { head: `${sha}^1`, kind });
-  if (expected && formatVersion(expected) !== formatVersion(version)) {
-    throw new Error(
-      `Release PR #${releasePR.number} pins ${formatVersion(version)}, but what was merged before it makes ${formatVersion(expected)}. ` +
-        "It merged before the workflow updated it. Nothing was tagged, and the release-pr job opens a new release PR with the right version.",
-    );
+// The newest commit on main that passed CI, or the released commit if none has since. Looking at main as it is now,
+// rather than at the commit whose CI just finished, means a run can be skipped or repeated without missing a release.
+async function newestReleasable({ github, context, exec }, latestTag) {
+  for (const sha of await gitLines(exec, ["rev-list", "--first-parent", `${latestTag}..HEAD`])) {
+    if (await passedCI({ github, context }, sha)) return sha;
+  }
+  return gitOutput(exec, ["rev-list", "-1", latestTag]);
+}
+
+// The PRs merged into main after `fromTag` up to `head`, read from main's first-parent history, and the commits
+// pushed to main without a PR that change the package.
+async function changesSince({ github, context, exec }, fromTag, head) {
+  const pulls = new Map();
+  const directCommits = [];
+  for (const sha of await gitLines(exec, ["rev-list", "--first-parent", `${fromTag}..${head}`])) {
+    // Against its first parent, a merge commit shows everything its PR changed on main.
+    const changesPackage = (await gitOutput(exec, ["diff", "--name-only", `${sha}^1`, sha, "--", ...PACKAGE_PATHS])) !== "";
+    const { data } = await github.rest.repos.listPullRequestsAssociatedWithCommit({ ...context.repo, commit_sha: sha });
+    const merged = data.filter((pull) => pull.merged_at && pull.base.ref === context.payload.repository.default_branch);
+    if (!merged.length && changesPackage) directCommits.push(sha);
+    for (const { number, labels } of merged) {
+      // A PR merged by rebase has several commits on main, and any of them can change the package.
+      const before = pulls.get(number)?.changesPackage ?? false;
+      pulls.set(number, { number, labels: labels.map((label) => label.name), changesPackage: before || changesPackage });
+    }
+  }
+  return { pulls: [...pulls.values()], directCommits };
+}
+
+// Whether an admin merged the PR, or set the auto-merge that did. The kylejs-bot app can merge a PR that passed the
+// review gate, and merging is the decision to release, so its merges wait for a run by hand.
+async function mergedByAdmin({ github, context }, number) {
+  const { data: pull } = await github.rest.pulls.get({ ...context.repo, pull_number: number });
+  if (!pull.merged_by) return false;
+  try {
+    const { data } = await github.rest.repos.getCollaboratorPermissionLevel({ ...context.repo, username: pull.merged_by.login });
+    return data.permission === "admin";
+  } catch (error) {
+    if (error.status !== 404) throw error; // 404: not a user, such as an app.
+    return false;
   }
 }
 
-// On a push to main: tags and publishes the version in the README's pin if it isn't tagged yet.
-async function publish({ github, context, core, exec }) {
-  const pinned = readmePin(fs.readFileSync(README_PATH, "utf8"));
-  const version = parseVersion(pinned);
-  if (!version) throw new Error(`The README pins "${pinned}", which isn't a semantic version.`);
+// Why an automatic run must not publish, or null.
+async function heldBack({ github, context }, { pulls, directCommits }) {
+  for (const { number, labels } of pulls) {
+    if (labels.includes(HOLD_LABEL)) return `#${number} has ${HOLD_LABEL}`;
+    if (!(await mergedByAdmin({ github, context }, number))) return `#${number} wasn't merged by an admin`;
+  }
+  // GitHub shows no PR for it, so nothing says who merged it.
+  if (directCommits.length) return `${directCommits[0].slice(0, 7)} changes the package and has no PR`;
+  return null;
+}
 
-  const tag = tagFor(version);
-  const tags = await gitTags(exec);
-  if (tags.includes(tag)) {
-    core.info(`${tag} is already tagged. Nothing to publish.`);
+async function ensureLabels({ github, context }) {
+  const labels = [
+    [HOLD_LABEL, "d93f0b", "Merge this PR without releasing it until the Release workflow is run by hand"],
+    [STABLE_LABEL, "0e8a16", "Release this PR as a stable version"],
+    [PRERELEASE_LABEL, "fbca04", "Release this PR as a pre-release"],
+    [IGNORE_LABEL, "ededed", "Leave this PR out of the next release and its notes"],
+  ];
+  for (const [name, color, description] of labels) {
+    try {
+      await github.rest.issues.createLabel({ ...context.repo, name, color, description });
+    } catch (error) {
+      if (error.status !== 422) throw error; // 422: the label exists already.
+      await github.rest.issues.updateLabel({ ...context.repo, name, color, description });
+    }
+  }
+}
+
+// Tags and publishes the newest commit on main that passed CI, if the package changed since the latest tag.
+// A run by hand also releases what is held back, and its kind overrides the PRs' labels.
+async function release({ github, context, core, exec }, dispatchedKind = "auto") {
+  await ensureLabels({ github, context });
+
+  const tags = await gitLines(exec, ["tag", "--list"]);
+  const latest = latestTaggedVersion(tags);
+  if (!latest) throw new Error("No v<semver> tag exists to release after.");
+  const latestTag = tagFor(latest);
+
+  const sha = await newestReleasable({ github, context, exec }, latestTag);
+  if (context.eventName !== "workflow_dispatch") {
+    // Everything on main counts, not only what passed CI: Build and Test each start a run, so the first one for a
+    // merge that holds releases back would otherwise release the commit before it.
+    const held = await heldBack({ github, context }, await changesSince({ github, context, exec }, latestTag, "HEAD"));
+    if (held) {
+      core.notice(`Nothing published: ${held}. Run the Release workflow by hand to release.`);
+      return;
+    }
+  }
+
+  const { pulls, directCommits } = await changesSince({ github, context, exec }, latestTag, sha);
+  const kind = dispatchedKind === "auto" ? kindForLabels(pulls.flatMap((pull) => pull.labels)) : dispatchedKind;
+  const promoting = kind === "stable" && latest.prerelease.length > 0;
+  const packagePulls = pulls.filter((pull) => pull.changesPackage);
+  const causesRelease = packagePulls.some((pull) => !pull.labels.includes(IGNORE_LABEL)) || directCommits.length > 0;
+  if (!causesRelease && !promoting) {
+    core.notice(`Nothing published: the package hasn't changed since ${latestTag}, up to ${sha.slice(0, 7)}, the newest commit that passed CI.`);
     return;
   }
 
-  const latest = latestTaggedVersion(tags);
-  if (latest && compareVersions(version, latest) <= 0) {
-    throw new Error(`The README pins ${pinned}, which isn't above the latest tag ${tagFor(latest)}. Fix the pin.`);
-  }
-
-  // Tag the main commit that set the pin to this version, which is the release PR's merge commit.
-  // A later commit in the same push, or a queued run, doesn't end up in the release.
-  const pinPattern = `exact: "${escapeRegExp(pinned)}"`;
-  const sha =
-    (await gitOutput(exec, ["log", "-1", "--first-parent", "--format=%H", "-G", pinPattern, "HEAD", "--", README_PATH])) ||
-    context.sha;
-
-  await refuseStaleReleasePR({ github, context, exec }, sha, version);
-
+  // An ignored PR's code ships too, so its bump counts.
+  const version = nextVersion(latest, largestBump(packagePulls.map((pull) => bumpForLabels(pull.labels))), kind);
+  const tag = tagFor(version);
   const prerelease = version.prerelease.length > 0;
   // A pre-release's notes cover what changed since the tag before it.
   // A stable release's notes cover everything since the previous stable release, its pre-releases included.
   const previous = latestTaggedVersion(tags, { stableOnly: !prerelease });
 
-  const { data: release } = await github.rest.repos.createRelease({
-    owner: context.repo.owner,
-    repo: context.repo.repo,
+  const { data: published } = await github.rest.repos.createRelease({
+    ...context.repo,
     tag_name: tag,
     target_commitish: sha,
     name: formatVersion(version),
@@ -253,211 +308,11 @@ async function publish({ github, context, core, exec }) {
     generate_release_notes: true,
     ...(previous ? { previous_tag_name: tagFor(previous) } : {}),
   });
-  core.notice(`Published ${tag} at ${sha.slice(0, 7)}: ${release.html_url}`);
-}
-
-async function openReleasePR({ github, context }) {
-  const { data } = await github.rest.pulls.list({
-    owner: context.repo.owner,
-    repo: context.repo.repo,
-    state: "open",
-    head: `${context.repo.owner}:${RELEASE_BRANCH}`,
-    base: context.payload.repository.default_branch,
-  });
-  return data[0] ?? null;
-}
-
-// The PRs merged into main after `fromTag` up to `head` that change the package, read from main's first-parent history.
-// A commit pushed to main without a PR counts as a patch.
-async function changesSince({ github, context, exec }, fromTag, head = "HEAD") {
-  const range = `${fromTag}..${head}`;
-  const output = await gitOutput(exec, ["rev-list", "--first-parent", range]);
-  const shas = output ? output.split("\n") : [];
-
-  const pulls = new Map();
-  const directCommits = [];
-  for (const sha of shas) {
-    // Against its first parent, a merge commit shows everything its PR changed on main.
-    if (!(await gitOutput(exec, ["diff", "--name-only", `${sha}^1`, sha, "--", ...PACKAGE_PATHS]))) continue;
-    const { data } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
-      owner: context.repo.owner,
-      repo: context.repo.repo,
-      commit_sha: sha,
-    });
-    const merged = data.filter((pull) => pull.merged_at && pull.base.ref === context.payload.repository.default_branch);
-    if (!merged.length) {
-      directCommits.push({ sha, subject: await gitOutput(exec, ["log", "-1", "--format=%s", sha]) });
-      continue;
-    }
-    for (const pull of merged) pulls.set(pull.number, pull);
-  }
-
-  const included = [...pulls.values()]
-    .filter((pull) => pull.head.ref !== RELEASE_BRANCH)
-    .filter((pull) => !pull.labels.some((label) => label.name === IGNORE_LABEL))
-    .map((pull) => ({
-      number: pull.number,
-      title: pull.title,
-      bump: bumpForLabels(pull.labels.map((label) => label.name)),
-    }))
-    .sort((a, b) => a.number - b.number);
-
-  return { pulls: included, directCommits };
-}
-
-function releasePRBody({ version, latestTag, kind, pulls, directCommits }) {
-  const tag = tagFor(version);
-  const prerelease = version.prerelease.length > 0;
-  const lines = [
-    `Merging this tags \`${tag}\` on the merge commit and publishes it as a GitHub ${prerelease ? "pre-release" : "release"} with generated notes. It changes only the version in the README's install snippet.`,
-    "",
-    `The latest tag is \`${latestTag}\`.`,
-  ];
-
-  if (pulls.length || directCommits.length) {
-    lines.push("", "## Changes", "");
-    for (const pull of pulls) lines.push(`- #${pull.number} ${pull.title} (${pull.bump})`);
-    for (const commit of directCommits) lines.push(`- ${commit.sha.slice(0, 7)} ${commit.subject} (patch, pushed without a PR)`);
-  } else {
-    lines.push("", "No package changes since the latest tag: this promotes it to a stable release.");
-  }
-
-  lines.push(
-    "",
-    "## Choosing the version",
-    "",
-    `- Add the \`${STABLE_LABEL}\` label to this PR to release a stable version, or \`${PRERELEASE_LABEL}\` for a pre-release. ${kind === "auto" ? "Neither is set, so a pre-release line continues and a stable line stays stable." : `\`${kind === "stable" ? STABLE_LABEL : PRERELEASE_LABEL}\` is set.`}`,
-    `- A merged PR labelled \`${MAJOR_LABELS.join("` or `")}\` makes a major bump, and \`${MINOR_LABELS.join("` or `")}\` a minor one. Any other PR is a patch.`,
-    `- A merged PR labelled \`${IGNORE_LABEL}\` is left out, and so is one that changes none of ${PACKAGE_PATHS.map((p) => `\`${p}\``).join(", ")}.`,
-    "",
-    "This PR is updated when a merge to main changes what it releases. See RELEASING.md.",
-  );
-  return lines.join("\n");
-}
-
-async function setKindLabel({ github, context }, pull, kind) {
-  const wanted = kind === "stable" ? STABLE_LABEL : PRERELEASE_LABEL;
-  const unwanted = kind === "stable" ? PRERELEASE_LABEL : STABLE_LABEL;
-  const names = pull.labels.map((label) => label.name);
-  if (names.includes(unwanted)) {
-    await github.rest.issues.removeLabel({
-      owner: context.repo.owner,
-      repo: context.repo.repo,
-      issue_number: pull.number,
-      name: unwanted,
-    });
-  }
-  if (!names.includes(wanted)) {
-    await github.rest.issues.addLabels({
-      owner: context.repo.owner,
-      repo: context.repo.repo,
-      issue_number: pull.number,
-      labels: [wanted],
-    });
-  }
-}
-
-async function ensureLabels({ github, context }) {
-  const labels = [
-    [STABLE_LABEL, "0e8a16", "On the release PR: release a stable version"],
-    [PRERELEASE_LABEL, "fbca04", "On the release PR: release a pre-release"],
-    [IGNORE_LABEL, "ededed", "Leave this PR out of the next release and its notes"],
-  ];
-  for (const [name, color, description] of labels) {
-    try {
-      await github.rest.issues.createLabel({ owner: context.repo.owner, repo: context.repo.repo, name, color, description });
-    } catch (error) {
-      if (error.status !== 422) throw error; // 422: the label exists already.
-    }
-  }
-}
-
-// The version the release PR proposes for main at `head`: the latest tag, the changes since, and the next version,
-// or no version when there is nothing to release.
-async function plannedVersion({ github, context, exec }, { head, kind }) {
-  const latest = latestTaggedVersion(await gitTags(exec));
-  if (!latest) throw new Error("No v<semver> tag exists to release after.");
-  const latestTag = tagFor(latest);
-
-  const { pulls, directCommits } = await changesSince({ github, context, exec }, latestTag, head);
-  const promoting = kind === "stable" && latest.prerelease.length > 0;
-  if (!pulls.length && !directCommits.length && !promoting) return { latestTag, pulls, directCommits, version: null };
-
-  const bump = largestBump([...pulls.map((p) => p.bump), ...directCommits.map(() => "patch")]);
-  return { latestTag, pulls, directCommits, version: nextVersion(latest, bump, kind) };
-}
-
-// Works out the next release. Writes the README for the release branch and returns the PR's details.
-// Returns null when the open release PR already proposes it, or closes the release PR when there is nothing to release.
-async function prepareReleasePR({ github, context, core, exec }, dispatchedKind = "auto") {
-  await ensureLabels({ github, context });
-  const pull = await openReleasePR({ github, context });
-
-  let kind = kindForLabels(pull ? pull.labels.map((label) => label.name) : []);
-  if (dispatchedKind !== "auto") kind = dispatchedKind;
-
-  const plan = await plannedVersion({ github, context, exec }, { head: "HEAD", kind });
-  const { latestTag, pulls, directCommits, version } = plan;
-  if (!version) {
-    core.info(`The package hasn't changed since ${latestTag}. Nothing to release.`);
-    if (pull) {
-      await github.rest.issues.createComment({
-        owner: context.repo.owner,
-        repo: context.repo.repo,
-        issue_number: pull.number,
-        body: `Closing: the package hasn't changed since \`${latestTag}\`.`,
-      });
-      await github.rest.pulls.update({ owner: context.repo.owner, repo: context.repo.repo, pull_number: pull.number, state: "closed" });
-    }
-    return null;
-  }
-
-  const readme = fs.readFileSync(README_PATH, "utf8");
-  if (readmePin(readme) === formatVersion(version)) {
-    // Happens when publishing this version failed. A release PR would have nothing to change.
-    throw new Error(`main already pins ${formatVersion(version)}, but it isn't tagged. Re-run the failed publish job to release it.`);
-  }
-  const title = `Release ${formatVersion(version)}`;
-  const body = releasePRBody({ version, latestTag, kind, pulls, directCommits });
-  // A push to the release branch dismisses the approval that decides the release, so this pushes only when the
-  // title or description changes: a merge that changes nothing released, such as docs, leaves the PR as it is, and
-  // so does the release PR's own push. The description names the release label, so a label change always pushes,
-  // and so does a manual run.
-  if (context.eventName !== "workflow_dispatch" && pull && pull.title === title && pull.body === body) {
-    core.info(`Release PR #${pull.number} already proposes ${formatVersion(version)} with these changes.`);
-    return null;
-  }
-  fs.writeFileSync(README_PATH, withReadmePin(readme, formatVersion(version)));
-
-  return { pullNumber: pull ? pull.number : null, version: formatVersion(version), kind, dispatchedKind, title, body };
-}
-
-// After the release branch is pushed: opens the release PR, or updates its title and description.
-// app, a client with the kylejs-bot app's token, opens it: a PR opened with GitHub Actions' token runs no workflows until
-// a maintainer approves them. github, with the job's own token, sets the labels, so labelling starts no workflow.
-async function upsertReleasePR({ github, context }, app, plan) {
-  const owner = context.repo.owner;
-  const repo = context.repo.repo;
-  let pull;
-  if (plan.pullNumber) {
-    ({ data: pull } = await app.rest.pulls.update({ owner, repo, pull_number: plan.pullNumber, title: plan.title, body: plan.body }));
-  } else {
-    ({ data: pull } = await app.rest.pulls.create({
-      owner,
-      repo,
-      head: RELEASE_BRANCH,
-      base: context.payload.repository.default_branch,
-      title: plan.title,
-      body: plan.body,
-    }));
-    await github.rest.issues.addLabels({ owner, repo, issue_number: pull.number, labels: [IGNORE_LABEL] });
-  }
-  if (plan.dispatchedKind !== "auto") await setKindLabel({ github, context }, pull, plan.dispatchedKind);
-  return { number: pull.number, url: pull.html_url };
+  core.notice(`Published ${tag} at ${sha.slice(0, 7)}: ${published.html_url}`);
 }
 
 module.exports = {
-  RELEASE_BRANCH,
+  CI_WORKFLOWS,
   parseVersion,
   formatVersion,
   compareVersions,
@@ -466,10 +321,5 @@ module.exports = {
   largestBump,
   nextVersion,
   kindForLabels,
-  readmePin,
-  withReadmePin,
-  releasePRBody,
-  publish,
-  prepareReleasePR,
-  upsertReleasePR,
+  release,
 };
