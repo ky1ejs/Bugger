@@ -27,12 +27,12 @@ jobs:
     outputs:
       approve: ${{ steps.gate.outputs.approve }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - name: Set the review-gate status
         id: gate
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const { runGate } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/review-gate.cjs`);
@@ -53,17 +53,17 @@ jobs:
     steps:
       - name: Generate app token
         id: app-token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.KYLEJS_BOT_CLIENT_ID }}
           private-key: ${{ secrets.KYLEJS_BOT_APP_PRIVATE_KEY }}
           # Without owner or repositories, the token covers this repository only.
           permission-pull-requests: write
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - name: Approve as kylejs-bot
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           APPROVAL: ${{ needs.gate.outputs.approve }}
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
